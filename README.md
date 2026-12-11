@@ -174,6 +174,56 @@ Steam 更新过游戏、而 mod 还在旧版本上打的补丁，就属于这种
 
 完整说明见 [release/使用说明.md](release/使用说明.md)，设计文档见 [DESIGN.md](DESIGN.md)。
 
+## 联机打印（试验性，未实机验证）
+
+> ⚠️ **这一条是反编译推理 + 纯逻辑测试的产物，联机行为没有在任何真实联机会话里跑过。**
+> 单人（`Main.netMode == 0`）的打印路径一行都没改，所以它的风险是 0；
+> 有风险的部分只在「Host & Play 时按 NumPad7」这一条路上。
+
+**默认关闭。** 开关在游戏目录的 `ProjectionMod.json`：
+
+```json
+{
+  "allowMultiplayerPrint": false
+}
+```
+
+改成 `true` 才可能在联机里打印（改完不用重启游戏，最多 2 秒后生效）。文件不存在时插件会自己
+写一份默认的；**已经存在就一个字都不会动**，不会被插件覆盖。
+
+**只有房主能开。** 判定依据是 `Netplay.IsHostAndPlay`（1.4 的 Host & Play 是「客户端 +
+子进程 `TerrariaServer.exe`」，本进程不可能是服务器，详见
+[notes/multiplayer-print.md](notes/multiplayer-print.md)）。
+
+| 你在哪 | 打印 | HUD 上写什么 |
+|---|---|---|
+| 单人 | ✅ 可用（和以前完全一样） | `打印机: 关/待启动/运行中/已暂停` |
+| 自己开房（Host & Play）+ 开关 `true` | ✅ 可用（**未实机验证**） | 同上 |
+| 自己开房但开关还是 `false` | ❌ 禁用 | `打印机: 已判定为房主，但 ProjectionMod.json 里 allowMultiplayerPrint 还是 false` |
+| 进别人的房间 | ❌ 禁用 | `打印机: 多人联机仅支持主机模式（请由房主开启）` |
+| 专用服务端 | ❌ 禁用 | `打印机: 专用服务端没有本地玩家，不支持打印` |
+
+**批量同步**：一个 tick 内放的所有格子会先攒起来，按区域合并成尽量少的 `SendTileSquare`
+（区域自动裁到离世界边缘 ≥3 格、单边 ≤128 格），而不是每格发一个包。
+同步失败只写日志（`ProjectionMod.log` 里搜 `打印机: 同步`），不会让游戏崩。
+
+**想帮我们把它变成「已实机验证」，请按这个步骤跑一遍（两台机器）：**
+
+1. 房主：装好 mod，把 `ProjectionMod.json` 的 `allowMultiplayerPrint` 改成 `true`；
+   客户端（朋友）**不用装 mod**。
+2. 房主：主菜单 → 多人游戏 → **Host & Play** → 选一个世界 → 设密码/端口 → 开始。
+3. 朋友：用「通过 IP 加入」连到房主（同机测试就用 `127.0.0.1`）。
+4. 两人都进世界后，房主先按 `NumPad0` 关掉投影只看世界，再按 `NumPad7` 两次（待启动 → 运行中），
+   让打印机开始放方块。
+5. **要看的 4 件事**（任何一条不对都请把 `ProjectionMod.log` 发给我们）：
+   - ① 房主屏幕上：方块照常一个个出现，物品照常被扣；
+   - ② **朋友的屏幕上：同样的方块也出现了**（这一项是本功能唯一真正没验证过的地方）；
+   - ③ 朋友那边看这些新方块**没有错帧/错位**（背景墙、电线颜色、促动器、平台形状各看一眼）；
+   - ④ 两人都没被踢、没有 `NetMessage` 相关报错，房主的 `ProjectionMod.log` 里
+     `打印机: 联机判定 → HostAndPlay … → 允许打印` 和 `打印机: 同步 N 格 → M 个区域` 都在刷。
+6. 顺手记一下：`同步 N 格 → M 个区域` 里的 M 一般是 1～3；如果长期是几十，说明合并没生效，也请告诉我们。
+
+
 ## 目录结构
 
 ```
@@ -229,8 +279,9 @@ tool/xna/Microsoft.Xna.Framework.Graphics.dll
 ```powershell
 pwsh -NoProfile -File tool\build.ps1            # 编译 + 硬校验 + 同步 tool\ 与 release\
 pwsh -NoProfile -File tool\build.ps1 -Deploy    # 再备份并部署到游戏目录
-pwsh -NoProfile -File tool\tests\run-format-tests.ps1   # 蓝图 .bp 格式的前后兼容测试（不需要游戏）
-pwsh -NoProfile -File tool\tests\run-printer-tests.ps1  # 打印范围过滤 + 断点续打状态文件测试（不需要游戏）
+pwsh -NoProfile -File tool\tests\run-format-tests.ps1      # 蓝图 .bp 格式的前后兼容测试（不需要游戏）
+pwsh -NoProfile -File tool\tests\run-printer-tests.ps1     # 打印范围过滤 + 断点续打状态文件测试（不需要游戏）
+pwsh -NoProfile -File tool\tests\run-multiplayer-tests.ps1 # #11 主机判定 + 同步攒批 + 配置容错测试（不需要游戏）
 ```
 
 蓝图格式的兼容测试只编译 `tool/src/Blueprint.cs`（不依赖 Terraria/XNA），验证
@@ -241,6 +292,12 @@ pwsh -NoProfile -File tool\tests\run-printer-tests.ps1  # 打印范围过滤 + �
 验证「100×100 蓝图 + 中间 10×10 范围 → 候选格 `100/100` 全落在范围内」「范围与分层是“与”关系（40 格）」
 「状态文件正常写入→读回一致；字段缺失 / 类型不对 / 非法 JSON / 截断 / 二进制垃圾 → 降级或当成没有，不抛异常」。
 共 90 项，任一失败即退出码 1。
+
+联机打印（#11）的测试只编译 `tool/src/Multiplayer.cs`（同样不依赖游戏），验证
+「主机判定：单人 / 进别人房间 / 房主开房 / 专用服务端 4 种组合各自放不放行」「默认关闭且只有房主能开」
+「N 个坐标合并后的同步区域**覆盖全部坐标**、数量比逐格少、矩形在可同步边界内且单边 ≤255」
+「200 组随机批次的不变量」「`ProjectionMod.json` 缺失 / 坏值 / 类型不对 → 一律当成关闭，不抛异常」。
+共 60 项，任一失败即退出码 1。
 
 脚本用 csc 编译 `ProjectionMod.dll`（`/out:...\obj-out\ProjectionMod.dll`），编完立刻用
 `tool\verify-dll.ps1` **硬校验**程序集名（Cecil 读 `AssemblyDefinition.Name.Name` 必须为
@@ -256,7 +313,8 @@ pwsh -NoProfile -File tool\tests\run-printer-tests.ps1  # 打印范围过滤 + �
 - 已在 **1.4.6.1 实机验证**（`Harmony patches applied OK`、`兼容自检 11/11`）；1.4.5.8 同样可用。
   游戏以后再更新（1.4.6.2+）需要重新对签名，`tool/src/Compat.cs` 的自检会指出缺了哪一项
 - 备份按版本存；更新游戏后**必须重跑一次安装器**才会生成新版本的原版备份
-- 打印机在多人模式下默认禁用（防止被当成作弊）
+- 打印机在多人模式下**默认禁用**（防止被当成作弊）。想在「自己开房」时用，
+  见上面「[联机打印（试验性，未实机验证）](#联机打印试验性未实机验证)」—— 那条路**还没实机验证过**
 - 打印范围 / 暂停状态 / 断点续打记录存在游戏目录 `ProjectionMod.printer.json`：换世界不串档（按世界名判断），
   状态文件坏了只会退回默认蓝图，不会崩；`Ctrl+NumPad8` 或 `Terraria.exe --printer-reset` 可以清掉它
 - 蓝图目前不保存箱子内容 / 牌子文字
@@ -283,7 +341,9 @@ pwsh -NoProfile -File tool\tests\run-printer-tests.ps1  # 打印范围过滤 + �
 ## 免责
 
 - 与 Re-Logic / 泰拉瑞亚官方无关
-- 修改 `Terraria.exe` 属于非官方手段，**联机请只使用投影和放置限制**，不要用打印机
+- 修改 `Terraria.exe` 属于非官方手段，**联机请只使用投影和放置限制**，不要用打印机 ——
+  除非那是**你自己开的房（Host & Play）**且你已显式打开 `allowMultiplayerPrint`
+  （见上面「联机打印（试验性，未实机验证）」，那条路还没实机验证过）
 - 请自行判断使用场景，风险自担
 
 ## 灵感来源

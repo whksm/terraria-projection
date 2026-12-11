@@ -19,6 +19,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Text;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -61,12 +62,14 @@ namespace ProjectionMod
         /// HUD 是否该显示打印机状态行。
         /// 默认（材料清单 HUD 开着）**一直显示** `打印机: 关/待启动/运行中/已暂停`，一眼能看出状态；
         /// 只有玩家用 NumPad2 关掉整个 HUD 时，才只在“打印机在动 / 设了范围 / 正在框选”时显示。
+        /// #11：联机被拦下时（不是房主 / 开关没开）也一直显示那一行，别让玩家以为功能没了。
         /// </summary>
         public static bool HasStatus
         {
             get
             {
-                return Mode != PrinterMode.Off || Range.Has || Selector.PickingRange || Renderer.HudEnabled;
+                return Mode != PrinterMode.Off || Range.Has || Selector.PickingRange ||
+                       Renderer.HudEnabled || NetGate.Blocked.Length > 0;
             }
         }
 
@@ -80,15 +83,21 @@ namespace ProjectionMod
         /// <summary>HUD 状态行：`打印机: xxx` / `打印范围: ...` / 框选提示（长度 0-3）。</summary>
         public static string[] StatusLines()
         {
+            NetGate.Refresh();                       // 联机角色可能在游戏内变化，每次现算
+            string gate = NetGate.Blocked;           // "" = 不受限（单人恒为空）
+
             // 缓存键：状态版本 + 框选进行到哪一步 + 材料清单 HUD 开没开（NumPad2 会影响是否显示状态行）
-            string pickTag = (Renderer.HudEnabled ? "1" : "0") + "|" + (Selector.PickingRange
+            //        + 联机闸门文案（进/出联机、开/关开关都会变）
+            string pickTag = (Renderer.HudEnabled ? "1" : "0") + "|" + gate + "|" + (Selector.PickingRange
                 ? (Selector.HasRangeA ? "A" + Selector.rax + "," + Selector.ray : "A")
                 : "");
             if (_statusCache != null && _statusCacheVersion == _statusVersion && _statusPickTag == pickTag)
                 return _statusCache;
 
             List<string> lines = new List<string>();
-            if (HasStatus) lines.Add(PrinterModeText.Line(Mode));
+            // 联机被拦下时用它顶掉「打印机: 关」，免得同一个状态说两遍
+            if (gate.Length > 0) lines.Add(gate);
+            else if (HasStatus) lines.Add(PrinterModeText.Line(Mode));
             if (Range.Has) lines.Add(Range.Text);
             if (Selector.PickingRange)
             {
@@ -131,13 +140,18 @@ namespace ProjectionMod
             Mode = next;
             BumpStatus();
 
-            if (next != PrinterMode.Off && Main.netMode == 1)
+            if (next != PrinterMode.Off)
             {
-                Mode = PrinterMode.Off;
-                BumpStatus();
-                Bootstrap.Log("打印机: 多人客户端默认禁用");
-                Renderer.SetHint("打印机在多人模式默认禁用");
-                return;
+                NetGate.Refresh();
+                string blocked = NetGate.Blocked;
+                if (blocked.Length > 0)
+                {
+                    Mode = PrinterMode.Off;
+                    BumpStatus();
+                    Bootstrap.Log(blocked);
+                    Renderer.SetHint(blocked);
+                    return;
+                }
             }
 
             string line = PrinterModeText.Line(next);
@@ -407,6 +421,7 @@ namespace ProjectionMod
                 {
                     // 回到菜单：运行中的打印机不跨世界继续跑；下次进世界要重新读断点
                     _restoreTried = false;
+                    _syncBatch.Clear();      // 退世界时丢弃没发出去的同步（对端已经不在这个世界了）
                     if (Mode != PrinterMode.Off)
                     {
                         Mode = PrinterMode.Off;
@@ -419,14 +434,19 @@ namespace ProjectionMod
                 // 断点状态：按需（限频 0.5 秒 + 内容变化）落盘，玩家中途关游戏也不丢进度
                 Flush(false);
 
+                NetGate.Refresh();
+
                 if (Mode != PrinterMode.Running) return;   // 关 / 待启动 / 已暂停 都不放方块
 
-                if (Main.netMode == 1)
+                // #11：联机时只有「房主 + allowMultiplayerPrint=true」才继续往下走。
+                //      单人（Main.netMode == 0）这里恒为空串，行为和以前一模一样。
+                string blocked = NetGate.Blocked;
+                if (blocked.Length > 0)
                 {
                     Mode = PrinterMode.Off;
                     BumpStatus();
-                    Bootstrap.Log("打印机: 多人客户端默认禁用");
-                    Renderer.SetHint("打印机在多人模式默认禁用");
+                    Bootstrap.Log(blocked);
+                    Renderer.SetHint(blocked);
                     return;
                 }
 
@@ -465,6 +485,13 @@ namespace ProjectionMod
                 if (PrintWiring) TryPlaceWire(pl, bp);
             }
             catch { /* 打印失败不影响游戏 */ }
+            finally
+            {
+                // #11：把这一 tick 攒下的放置坐标一次性同步出去。
+                // 放在 finally 里是因为上面有好几个 return —— 漏 flush 就等于漏同步。
+                // 单人（netMode == 0）时批次恒为空，这里只做一次 IsEmpty 判断，路径和以前一样。
+                FlushSync();
+            }
         }
 
         // ---------------- ① 方块 ----------------
@@ -1426,10 +1453,130 @@ namespace ProjectionMod
             return true;
         }
 
+        // ================= #11 联机同步（攒批） =================
+        //
+        // 背景（反编译见 notes/multiplayer-print.md）：
+        //   · 客户端改完 Main.tile 必须自己发 msg 20（TileSquare）给服务端，服务端不校验、收下并转发；
+        //   · msg 20 的宽高是 byte（≤255），**接收端不钳边界**，越界的矩形会让对端越界读 Main.tile。
+        //
+        // 所以：攒批 → 合并成尽量少的矩形 → 自己裁到 [pad, max-pad) → 逐个发包。
+        // ★ 单人（Main.netMode == 0）时 Sync 第一行就 return，批次永远是空的 —— 老路径一行都没变。
+
+        /// <summary>一个 tick 内的待同步坐标（合并逻辑在 Multiplayer.cs，不依赖 Terraria）。</summary>
+        private static readonly TileSyncBatch _syncBatch = new TileSyncBatch();
+
+        /// <summary>batch 内的坐标 → 期望合并到几个矩形（软目标，做不到就多几个，绝不漏）。</summary>
+        private const int SyncTargetRects = 4;
+
+        /// <summary>矩形离世界边缘的留白：收包方 WorldGen.InWorld(x, y, 3) 的 3。</summary>
+        private const int SyncEdgePad = 3;
+
+        private static DateTime _syncLogTime = DateTime.MinValue;
+        private static DateTime _syncFailLogTime = DateTime.MinValue;
+
+        /// <summary>
+        /// 记一个「这一格改了，需要同步」。
+        /// **单人路径完全不变**：netMode != 1 立刻返回（和 #8 之前一模一样）。
+        /// </summary>
         private static void Sync(int x, int y)
         {
             if (Main.netMode != 1) return;
-            try { NetMessage.SendTileSquare(-1, x, y, Terraria.ID.TileChangeType.None); } catch { }
+            if (!NetGate.CanPrint) return;                  // 联机但没放行：不发包
+            try
+            {
+                if (!_syncBatch.Add(x, y))
+                {
+                    // 批次满了（理论上不会：每 tick 最多几格）：先发出去再记这一格
+                    FlushSync();
+                    _syncBatch.Add(x, y);
+                }
+            }
+            catch { /* 攒批失败只影响同步，不影响已放好的方块 */ }
+        }
+
+        /// <summary>
+        /// 把攒下的坐标合并成尽量少的区域一次性发出去。每 tick 末尾（finally）调用一次。
+        /// 任何异常都只记日志 —— 同步失败绝不能让游戏崩。
+        /// </summary>
+        private static void FlushSync()
+        {
+            if (_syncBatch.IsEmpty) return;
+            try
+            {
+                // 单人/未放行：批次里不该有东西；万一有也直接丢掉，别往网上写
+                if (Main.netMode != 1 || !NetGate.CanPrint) { _syncBatch.Clear(); return; }
+
+                TileSyncRect[] rects = _syncBatch.Build(
+                    SyncTargetRects, Main.maxTilesX, Main.maxTilesY, SyncEdgePad);
+                int points = _syncBatch.Count;
+                int dropped = _syncBatch.Dropped;
+                _syncBatch.Clear();
+
+                if (dropped > 0 && CanLogSync())
+                {
+                    Bootstrap.Log("打印机: " + dropped + " 格太靠世界边缘，无法同步（协议要求离边 ≥" +
+                        SyncEdgePad + " 格）");
+                }
+
+                int failed = 0;
+                for (int i = 0; i < rects.Length; i++)
+                {
+                    try
+                    {
+                        NetMessage.SendTileSquare(-1, rects[i].X, rects[i].Y, rects[i].W, rects[i].H,
+                            TileChangeType.None);
+                    }
+                    catch (Exception e)
+                    {
+                        failed++;
+                        if (CanLogSyncFail())
+                            Bootstrap.Log("打印机: 同步区域 " + rects[i] + " 失败: " +
+                                e.GetType().Name + ": " + e.Message);
+                    }
+                }
+
+                if (CanLogSync() && !Main.dedServ)
+                {
+                    Bootstrap.Log("打印机: 同步 " + points + " 格 → " + rects.Length + " 个区域" +
+                        (failed > 0 ? "（" + failed + " 个失败）" : "") + " " + SampleRects(rects));
+                }
+            }
+            catch (Exception e)
+            {
+                if (CanLogSyncFail())
+                    Bootstrap.Log("打印机: 同步攒批异常（已忽略）: " + e.GetType().Name + ": " + e.Message);
+                try { _syncBatch.Clear(); } catch { }
+            }
+        }
+
+        /// <summary>日志里最多列 4 个区域，避免刷屏。</summary>
+        private static string SampleRects(TileSyncRect[] rects)
+        {
+            string s = "";
+            int n = rects.Length < 4 ? rects.Length : 4;
+            for (int i = 0; i < n; i++)
+            {
+                if (i > 0) s += " ";
+                s += rects[i].ToString();
+            }
+            if (rects.Length > n) s += " …";
+            return s;
+        }
+
+        /// <summary>同步日志限频：5 秒一条。</summary>
+        private static bool CanLogSync()
+        {
+            if ((DateTime.UtcNow - _syncLogTime).TotalSeconds < 5) return false;
+            _syncLogTime = DateTime.UtcNow;
+            return true;
+        }
+
+        /// <summary>同步失败日志限频：10 秒一条。</summary>
+        private static bool CanLogSyncFail()
+        {
+            if ((DateTime.UtcNow - _syncFailLogTime).TotalSeconds < 10) return false;
+            _syncFailLogTime = DateTime.UtcNow;
+            return true;
         }
 
         /// <summary>方块日志限频：2 秒一条。</summary>
@@ -1513,6 +1660,154 @@ namespace ProjectionMod
                 case 2: return "绿";
                 default: return "黄";
             }
+        }
+    }
+
+    /// <summary>
+    /// #11 联机闸门：把 Terraria 的网络字段翻译成 Multiplayer.cs 那套**纯逻辑**的入参。
+    ///
+    /// 判定依据（反编译见 notes/multiplayer-print.md 第 1 节）：
+    ///   · 1.4 的 Host &amp; Play 是「客户端 + 子进程 TerrariaServer.exe」，本进程不可能是服务器；
+    ///   · 「我是房主」唯一可靠标记是 `Netplay.IsHostAndPlay`（Main.HostAndPlay 里置 true）；
+    ///   · `Netplay.ServerIP == 127.0.0.1` 只用来写日志，**不参与放行**（宁可少放行）。
+    ///
+    /// ★ 单人（netMode == 0）时本类的 Blocked 恒为空串、CanPrint 恒为 true，
+    ///   而且连配置文件都不会去读 —— 单人行为零变化。
+    /// </summary>
+    internal static class NetGate
+    {
+        /// <summary>配置文件名（和日志、.bp 放一起，玩家好找好改）。</summary>
+        public const string ConfigFileName = MultiplayerConfig.FileName;
+
+        public static NetRole Role = NetRole.SinglePlayer;
+        public static bool AllowMultiplayerPrint;      // ProjectionMod.json 里的开关
+        public static bool HostFlag;                   // Netplay.IsHostAndPlay
+        public static bool Loopback;                   // Netplay.ServerIP == 127.0.0.1
+
+        /// <summary>被挡住时的文案（"" = 允许）。</summary>
+        public static string Blocked = "";
+
+        /// <summary>是否允许打印 + 发包。单人恒 true。</summary>
+        public static bool CanPrint = true;
+
+        private static DateTime _cfgCheckedAt = DateTime.MinValue;
+        private static bool _cfgLoaded;
+        private static string _lastSig = "\u0000";    // 用不可能出现的初始值，保证第一次一定触发日志
+        private static bool _configFileNote;
+
+        public static string ConfigPath
+        {
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ConfigFileName); }
+        }
+
+        /// <summary>启动时调用一次：保证 ProjectionMod.json 存在（存在就一个字都不动）。</summary>
+        public static void EnsureConfigFile()
+        {
+            try
+            {
+                if (MultiplayerConfig.EnsureExists(ConfigPath) && !_configFileNote)
+                {
+                    _configFileNote = true;
+                    Bootstrap.Log("联机打印: 已写出默认配置 " + ConfigPath + "（allowMultiplayerPrint=false）");
+                }
+            }
+            catch { /* 只读目录之类：功能就是不启用，不报错 */ }
+        }
+
+        /// <summary>
+        /// 重新读取网络状态。玩家可以在游戏内进出联机，所以每帧都会调（全是静态字段读，很轻）。
+        /// 只有角色/开关变化时才写日志，避免刷屏。
+        /// </summary>
+        public static void Refresh()
+        {
+            try
+            {
+                int netMode = Main.netMode;
+                bool dedServ = Main.dedServ;
+
+                // 单人：直接短路。不读文件、不碰 Netplay —— 单人路径一行都不多跑。
+                if (netMode == 0)
+                {
+                    Blocked = "";
+                    CanPrint = true;
+                    if (Role != NetRole.SinglePlayer)
+                    {
+                        Role = NetRole.SinglePlayer;
+                        HostFlag = false;
+                        Loopback = false;
+                        _lastSig = MakeSig();
+                        try { Printer.BumpStatus(); } catch { }
+                    }
+                    return;
+                }
+
+                ReloadConfigIfStale();
+
+                bool host = false;
+                bool loopback = false;
+                try { host = Netplay.IsHostAndPlay; } catch { host = false; }
+                try
+                {
+                    IPAddress ip = Netplay.ServerIP;
+                    loopback = ip != null && IPAddress.IsLoopback(ip);
+                }
+                catch { loopback = false; }
+
+                HostFlag = host;
+                Loopback = loopback;
+                Role = MultiplayerGuard.Classify(netMode, dedServ, host, loopback);
+                CanPrint = MultiplayerGuard.AllowsPrinting(Role, AllowMultiplayerPrint);
+                Blocked = MultiplayerGuard.BlockedText(Role, AllowMultiplayerPrint);
+
+                string sig = MakeSig();
+                if (sig != _lastSig)
+                {
+                    _lastSig = sig;
+                    Bootstrap.Log("打印机: 联机判定 → " + Role + "（netMode=" + netMode +
+                        " dedServ=" + dedServ + " IsHostAndPlay=" + host +
+                        " loopback=" + loopback + " allowMultiplayerPrint=" + AllowMultiplayerPrint +
+                        "）" + (Blocked.Length > 0 ? " → " + Blocked : " → 允许打印"));
+                    Printer.BumpStatus();
+                }
+            }
+            catch
+            {
+                // 判定本身出错：按「最保守」处理（联机禁用、单人不受影响）
+                try
+                {
+                    if (Main.netMode == 0)
+                    {
+                        Role = NetRole.SinglePlayer;
+                        Blocked = "";
+                        CanPrint = true;
+                    }
+                    else
+                    {
+                        Role = NetRole.RemoteClient;
+                        CanPrint = false;
+                        Blocked = MultiplayerGuard.TextNotHost;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static string MakeSig()
+        {
+            return ((int)Role).ToString() + "|" + (AllowMultiplayerPrint ? "1" : "0");
+        }
+
+        /// <summary>
+        /// 配置每 2 秒最多重读一次（玩家手改文件后不用重启游戏）。
+        /// 只在联机状态下调用 —— 单人连这个文件都不会去开。
+        /// </summary>
+        private static void ReloadConfigIfStale()
+        {
+            DateTime now = DateTime.UtcNow;
+            if (_cfgLoaded && (now - _cfgCheckedAt).TotalSeconds < 2) return;
+            _cfgCheckedAt = now;
+            _cfgLoaded = true;
+            AllowMultiplayerPrint = MultiplayerConfig.Load(ConfigPath).AllowMultiplayerPrint;
         }
     }
 }

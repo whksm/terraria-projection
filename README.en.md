@@ -218,6 +218,54 @@ Full details in [release/使用说明.md](release/使用说明.md) (Chinese); de
   Clear it with `Ctrl+NumPad8` or `Terraria.exe --printer-reset`; a corrupt, truncated or type-mangled file is simply
   ignored (falls back to `ProjectionMod.bp`) instead of crashing.
 
+## Multiplayer printing (experimental, **not verified in a real multiplayer session**)
+
+> ⚠️ **This whole feature is the product of decompilation plus pure-logic tests. Nobody has run it on two real
+> machines yet.** The single-player path (`Main.netMode == 0`) is byte-for-byte unchanged, so its risk is zero;
+> the only risky path is "press NumPad7 while running Host & Play".
+
+**Off by default.** The switch lives in `ProjectionMod.json` in the game folder:
+
+```json
+{
+  "allowMultiplayerPrint": false
+}
+```
+
+Set it to `true` to allow printing while hosting (no restart needed — it takes effect within 2 seconds).
+If the file does not exist the mod writes a default one; **if it already exists the mod never touches it**.
+
+**Host only.** The check is `Netplay.IsHostAndPlay` (in 1.4, Host & Play is "client + child `TerrariaServer.exe`
+process", so this process is never the server — see [notes/multiplayer-print.md](notes/multiplayer-print.md)).
+
+| Where you are | Printing | What the HUD says |
+|---|---|---|
+| Single player | ✅ works (exactly as before) | `打印机: 关/待启动/运行中/已暂停` |
+| Hosting (Host & Play) + switch `true` | ✅ allowed (**not verified** ) | same as above |
+| Hosting but switch still `false` | ❌ disabled | `打印机: 已判定为房主，但 ProjectionMod.json 里 allowMultiplayerPrint 还是 false` |
+| Joined someone else's server | ❌ disabled | `打印机: 多人联机仅支持主机模式（请由房主开启）` |
+| Dedicated server | ❌ disabled | `打印机: 专用服务端没有本地玩家，不支持打印` |
+
+**Batched sync** — every tile placed in one tick is accumulated and merged into as few `SendTileSquare` regions as
+possible (each region is clamped to at least 3 tiles from the world edge and to ≤128 tiles per side) instead of one
+packet per tile. Sync failures are only logged (`打印机: 同步` in `ProjectionMod.log`); they never crash the game.
+
+**To help turn this into "verified" (two machines):**
+
+1. Host: install the mod, set `allowMultiplayerPrint` to `true`. The joining player does **not** need the mod.
+2. Host: main menu → Multiplayer → **Host & Play** → pick a world → start.
+3. Guest: join by IP (use `127.0.0.1` for a same-machine test).
+4. Once both are in the world, host presses `NumPad7` twice (armed → running) and lets the printer place blocks.
+5. **Four things to check** (send us `ProjectionMod.log` if any of them fails):
+   - ① on the host: blocks appear one by one and materials are consumed as usual;
+   - ② **on the guest's screen the same blocks appear** — this is the one thing that has never been verified;
+   - ③ the new blocks look correct on the guest's side (no wrong frames — check walls, wire colours, actuators, platforms);
+   - ④ nobody gets kicked, and the host's log shows both `打印机: 联机判定 → HostAndPlay … → 允许打印` and
+     `打印机: 同步 N 格 → M 个区域`.
+6. Also note the `M` in `同步 N 格 → M 个区域`: it is normally 1–3. If it stays in the dozens, merging is not working —
+   please tell us.
+
+
 ## Blueprint editor
 
 The release ships a single-file browser editor, `蓝图编辑器.html`:
@@ -316,7 +364,9 @@ old DLL and replaces it in the game folder.
 ## Known limitations
 
 - Backups are per version: after a game update you **must re-run the installer** to get a backup for the new build
-- The printer is disabled in multiplayer by default (it would look like cheating)
+- The printer is disabled in multiplayer by default (it would look like cheating). You can enable it for
+  **Host & Play** sessions — see [Multiplayer printing](#multiplayer-printing-experimental-not-verified-in-a-real-multiplayer-session)
+  above — but that path **has not been verified in a real session**
 - Print range, pause state and the resume record are stored in `ProjectionMod.printer.json` in the game folder;
   it is world-name aware (no cross-world leakage) and a damaged file only falls back to the default blueprint.
   `Ctrl+NumPad8` or `Terraria.exe --printer-reset` deletes it
@@ -339,7 +389,8 @@ This is a prototype, and anyone is welcome to take it further:
 
 - Not affiliated with Re-Logic or with Terraria in any way
 - Modifying `Terraria.exe` is an unofficial approach. **In multiplayer, use projection and placement restriction only,
-  not the printer**
+  not the printer** — unless it is *your own* Host & Play session **and** you have explicitly enabled
+  `allowMultiplayerPrint` (see above; that path is still unverified)
 - Judge for yourself whether a use case is appropriate; use at your own risk
 
 ## Credits and inspiration

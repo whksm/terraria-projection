@@ -29,6 +29,9 @@ namespace ProjectionMod
                 Log("=== ProjectionMod init ===");
                 Log("runtime: " + Environment.Version);
                 HandleCommandLine();
+                // #11：保证 ProjectionMod.json 存在（存在就一个字都不动）。
+                // 这里只碰文件系统，和 HandleCommandLine 一样不碰 Terraria/ReLogic 类型。
+                NetGate.EnsureConfigFile();
                 Thread t = new Thread(PatchWhenReady);
                 t.IsBackground = true;
                 t.Start();

@@ -58,6 +58,26 @@ pwsh -NoProfile -File tool\tests\run-format-tests.ps1    # 34 项，失败即 th
 格式规则与选型理由见 [notes/bp-format-dirt.md](../notes/bp-format-dirt.md)。
 编辑器侧的同名测试是 `editor\_selftest\format-dirt-test.ps1`（38 项，无头 Chrome）。
 
+## 联机打印测试（不需要游戏，也不需要联网）
+
+```powershell
+pwsh -NoProfile -File tool\tests\run-multiplayer-tests.ps1   # 60 项，失败即 throw / 退出码 1
+```
+
+`tool/src/Multiplayer.cs` 刻意**不引用 Terraria/XNA**（读写 `Main.netMode` / `Netplay.IsHostAndPlay`
+的那层薄封装在 `tool/src/Printer.cs` 的 `NetGate` 里），所以能脱离游戏验证：
+
+| 分组 | 内容 |
+|---|---|
+| ① 主机判定 | `Classify(netMode, dedServ, isHostAndPlay, serverIsLoopback)` 的 4 种组合：单人 / 进别人房间 / 房主开房 / 专用服务端；连 `127.0.0.1` 但没房主标记 → 仍算“进别人房间”（宁可少放行） |
+| ② 放行与文案 | 单人恒放行（开关不影响）；联机必须「房主 + 开关 true」；被挡时 HUD 文案与约定一字不差 |
+| ③ 同步攒批 | N 个坐标合并后**必须覆盖全部坐标**；密集 400 格 → 1 个矩形；散点不许硬拼成巨包；200 组随机批次的不变量（覆盖 / 数量 ≤ 坐标数 / 边界 / 单边 ≤255）；同格重复 Add 去重成 1 个 |
+| ④ 配置容错 | `ProjectionMod.json` 缺失 / `"true"` 字符串 / 写错的布尔 / 截断 / 非 JSON → 一律当关闭；`EnsureExists` 绝不覆盖玩家改过的值 |
+
+调研结论（1.4.6.2 反编译）见 [notes/multiplayer-print.md](../notes/multiplayer-print.md)。
+**联机行为未实机验证**，验证步骤在 [README.md](../README.md) 的「联机打印（试验性，未实机验证）」一节。
+
+
 ## 使用
 1. 部署：`pwsh -NoProfile -File tool\build.ps1 -Deploy`（会自动备份成 `ProjectionMod.dll.bak-物件修复-<HHmmss>`）
 2. 通过 **Steam 正常启动** 泰拉瑞亚（不是 Terraria_MultiRod 快捷方式），进游戏玩一会儿。

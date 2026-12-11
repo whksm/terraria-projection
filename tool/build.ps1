@@ -41,9 +41,9 @@ if ((Split-Path $outDll -Leaf) -ne 'ProjectionMod.dll') { throw "输出文件名
 $refVer = (Get-Item -LiteralPath $refTerraria).VersionInfo.ProductVersion
 if ($refVer -ne '1.4.5.8') { throw "参考 Terraria.exe 版本是 $refVer，要求 1.4.5.8: $refTerraria" }
 
-# 源文件：tool/src/*.cs 去掉独立入口 Patcher.cs（17 个）
+# 源文件：tool/src/*.cs 去掉独立入口 Patcher.cs（18 个，含 #11 的 Multiplayer.cs）
 $sources = @(Get-ChildItem -LiteralPath $srcDir -Filter '*.cs' | Where-Object { $_.Name -ne 'Patcher.cs' } | Sort-Object Name)
-if ($sources.Count -lt 17) { throw ("源文件只有 {0} 个，期望 17 个（不含 Patcher.cs）" -f $sources.Count) }
+if ($sources.Count -lt 18) { throw ("源文件只有 {0} 个，期望 18 个（不含 Patcher.cs）" -f $sources.Count) }
 
 if (Test-Path -LiteralPath $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
