@@ -195,10 +195,11 @@ namespace ProjectionMod
             // 连续放置的节奏由我们放置后写入的 itemAnimation 控制。
 
             Item held = WorldUtil.HeldItem(pl);
-            if (held == null || held.createTile <= 0 || held.stack <= 0) return false;
+            // createTile 的“不能铺方块”是 -1；0 是泥土方块（TileID 0），必须放行
+            if (held == null || held.createTile < 0 || held.stack <= 0) return false;
 
             int tileType = held.createTile;
-            if (tileType <= 0 || tileType >= Main.tileFrameImportant.Length) return false;
+            if (tileType < 0 || tileType >= Main.tileFrameImportant.Length) return false;
 
             // 多格带帧物块（火把/家具/平台…）不接管：
             // 无支撑强放会生成非法 tile，游戏的框架系统可能卡死（历史事故）。

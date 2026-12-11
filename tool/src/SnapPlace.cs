@@ -109,7 +109,7 @@ namespace ProjectionMod
             if (!WorldUtil.InWorld(x, y)) return false;
             if (!bp.TryGetWorld(x, y, out cell) || cell.IsEmpty) return false;
             Tile t = Main.tile[x, y];
-            return (cell.type != 0 && !t.active()) || (cell.wall != 0 && t.wall == 0);
+            return (cell.hasTile && !t.active()) || (cell.wall != 0 && t.wall == 0);
         }
     }
 }

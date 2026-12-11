@@ -9,6 +9,7 @@
 - `deploy.ps1`         —— 老的一键部署（只打 exe 补丁 + 拷 DLL，不编译）
 - `restore.ps1`        —— 一键还原原版
 - `src\`               —— 源码（`Patcher.cs` 是独立工具，其余 15 个文件编成 ProjectionMod.dll）
+- `tests\`             —— 蓝图格式的前后兼容测试（`Blueprint.cs` 不依赖游戏，可单独编译运行）
 
 ## 构建（唯一正确做法）
 
@@ -36,6 +37,26 @@ pwsh -NoProfile -File tool\build.ps1 -Deploy    # 再备份并部署到 D:\steam
 ```powershell
 pwsh -NoProfile -File tool\verify-dll.ps1 -Path 'D:\steam\steamapps\common\Terraria\ProjectionMod.dll'
 ```
+
+## 蓝图格式测试（不需要游戏）
+
+```powershell
+pwsh -NoProfile -File tool\tests\run-format-tests.ps1    # 34 项，失败即 throw / 退出码 1
+```
+
+`tool/src/Blueprint.cs` 只用 `System / System.Collections.Generic / System.IO`，**不引用 Terraria/XNA**，
+所以测试脚本把 `Blueprint.cs` + `tests\BlueprintFormatTest.cs` 直接编成一个临时控制台程序跑。覆盖：
+
+| 分组 | 内容 |
+|---|---|
+| ① 老列数 | 4 / 6 / 12 列的读入语义（帧 = -1、纯墙格 `type=0` 不算方块…） |
+| ② 老文件往返 | 12 列文件 `load → save` **逐字节相同**、语义不变、二次往返幂等 |
+| ③ 泥土 | 第 13 列 `,1` = 泥土（TileID 0）：能存、能读回、斜坡/墙等字段保留；第 13 列写 `0` 退回老语义 |
+| ④ 混合文件 | 泥土行 + 老格式行混排往返稳定，**老格式行不会被动加上第 13 列** |
+| ⑤ 前向兼容 | 复刻“老版本读取器”读带泥土的新文件：不报错、行数一致、泥土降级成空地 |
+
+格式规则与选型理由见 [notes/bp-format-dirt.md](../notes/bp-format-dirt.md)。
+编辑器侧的同名测试是 `editor\_selftest\format-dirt-test.ps1`（38 项，无头 Chrome）。
 
 ## 使用
 1. 部署：`pwsh -NoProfile -File tool\build.ps1 -Deploy`（会自动备份成 `ProjectionMod.dll.bak-物件修复-<HHmmss>`）

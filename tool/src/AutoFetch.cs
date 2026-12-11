@@ -43,7 +43,7 @@ namespace ProjectionMod
 
             Tile t;
             if (!WorldUtil.TryTile(hx, hy, out t)) return;
-            bool missing = (cell.type != 0 && !t.active()) || (cell.wall != 0 && t.wall == 0);
+            bool missing = (cell.hasTile && !t.active()) || (cell.wall != 0 && t.wall == 0);
             if (!missing) return;
 
             Item held = WorldUtil.HeldItem(pl);
@@ -51,7 +51,8 @@ namespace ProjectionMod
 
             // 手持工具（扳手/剪线钳/油漆/促动器/镐子等不铺方块的物品）时绝不抢换：
             // 否则工具会被换成方块，导致电线/油漆这类“需要特殊道具”的操作用不了。
-            if (held.createTile <= 0 && held.createWall <= 0)
+            // createTile/createWall 的“无”是 -1（不是 0：0 是泥土方块 / 合法 ID），所以判 < 0。
+            if (held.createTile < 0 && held.createWall < 0)
             {
                 LogToolSkip(held);
                 return;

@@ -53,7 +53,7 @@ namespace ProjectionMod
                 if (pl == null) return true;
                 Item held = WorldUtil.HeldItem(pl);
                 if (held == null || held.stack <= 0) return true;
-                if (held.createTile <= 0 && held.createWall <= 0) return true; // 油漆/魔杖等不拦
+                if (held.createTile < 0 && held.createWall < 0) return true; // 油漆/魔杖等不拦
 
                 // 用实际放置目标（SnapPlace 可能已把目标吸附到投影格）
                 int tx = Player.tileTargetX;
@@ -71,7 +71,7 @@ namespace ProjectionMod
                 }
 
                 bool ok = false;
-                if (cell.type != 0 &&
+                if (cell.hasTile && held.createTile >= 0 &&
                     Compat(_tileGroups, (ushort)held.createTile, cell.type)) ok = true;
                 if (!ok && cell.wall != 0 &&
                     Compat(_wallGroups, (ushort)held.createWall, cell.wall)) ok = true;

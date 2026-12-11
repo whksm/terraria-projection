@@ -28,7 +28,7 @@ Schematica）的建造辅助：把蓝图以幽灵块形式投影到世界里，�
 - **蓝图验证**：一键统计正确 / 缺失 / 错放 / 多余，并列出问题坐标
 - **蓝图存取**：把建筑保存成 `.bp` 文件，支持多蓝图循环切换
 - **框选抓取**：手持木剑右键框两个角，把现有建筑抓成蓝图
-- **材料清单 HUD**：实时显示还差哪些材料
+- **材料清单 HUD**：实时显示还差哪些材料（按 `createTile` 认料：**法杖类**如蜂巢魔棒也算，不再误报缺料）
 - **投影吸附**：点投影附近，方块自动落到最近缺失格（手长内）
 - **打印机**（可选，单机专用）：自动补方块、补背景墙、放**物件/家具**（火把、门、箱子、压力板、计时器、传送机…连朝向与款式）、补电线和促动器，消耗真实材料
 
@@ -175,6 +175,7 @@ Steam 更新过游戏、而 mod 还在旧版本上打的补丁，就属于这种
 src/            早期源码
 tool/
   src/          当前完整源码（Harmony 补丁 + 投影/打印/蓝图逻辑）
+  tests/        蓝图格式的前后兼容测试（不需要游戏，见「构建」）
   Patcher.exe   给 Terraria.exe 打补丁的注入器
   build.ps1     构建 + 硬校验 + 同步（-Deploy 才部署）
   verify-dll.ps1 部署前硬校验（程序集名 / 依赖版本 / 图标像素）
@@ -182,10 +183,13 @@ tool/
   restore.ps1   还原原版 exe
   build/        构建时的游戏 exe 副本（不入库）
 assets/         图标
+data/           方块名称表（来自游戏内嵌语言资源，见 ROADMAP「版权灰区」）
+editor/         蓝图编辑器（单文件 HTML）+ 自测
 notes/          开发笔记与截图
 release/        打包好的可安装版本（setup.cmd 方式）
 installer/      单文件安装器源码（.NET 8 WinForms；publish.ps1 一键发布）
 dist/           发布产物（exe / zip 不进 git，RELEASE_NOTES.md 进 git）
+ROADMAP.md      路线图：已完成 / 计划中 / 明确不做 / 已知问题
 ```
 
 ## 构建
@@ -220,7 +224,12 @@ tool/xna/Microsoft.Xna.Framework.Graphics.dll
 ```powershell
 pwsh -NoProfile -File tool\build.ps1            # 编译 + 硬校验 + 同步 tool\ 与 release\
 pwsh -NoProfile -File tool\build.ps1 -Deploy    # 再备份并部署到游戏目录
+pwsh -NoProfile -File tool\tests\run-format-tests.ps1   # 蓝图 .bp 格式的前后兼容测试（不需要游戏）
 ```
+
+蓝图格式的兼容测试只编译 `tool/src/Blueprint.cs`（不依赖 Terraria/XNA），验证
+「4/6/12 列老蓝图读入语义不变、12 列文件逐字节不变」「泥土（TileID 0，第 13 列）能存能读回」
+「新文件被老版本程序读不崩」。共 34 项，任一失败即退出码 1。
 
 脚本用 csc 编译 `ProjectionMod.dll`（`/out:...\obj-out\ProjectionMod.dll`），编完立刻用
 `tool\verify-dll.ps1` **硬校验**程序集名（Cecil 读 `AssemblyDefinition.Name.Name` 必须为
@@ -241,11 +250,19 @@ pwsh -NoProfile -File tool\build.ps1 -Deploy    # 再备份并部署到游戏目
 - 家具 / 火把等多格物块不做无支撑自动打印（避免生成非法 tile）
 - 单文件安装器约 64 MB：体积主要是 **.NET 8 自包含运行时**（换了它就不用用户装 .NET），
   载荷本身只有约 3 MB；不想下大文件可以用 zip + `setup.cmd` 的回退方案
+- **蓝图格式**：泥土（TileID 0）靠**可选的第 13 列**区分“泥土”和“没有方块”，详见
+  [notes/bp-format-dirt.md](notes/bp-format-dirt.md)。不含泥土的老蓝图保存后逐字节不变；
+  但**老版本插件**读带泥土的新蓝图时，泥土格会显示成空地（不崩、不报错）。
+- 屏幕边缘幽灵块在相机移动时可能“滞后/撕裂”，**未修复**，原因与实测方法见
+  [notes/render-edge-lag.md](notes/render-edge-lag.md) 与 [ROADMAP.md](ROADMAP.md)。
+- `data/tile-names.json` 的中英文名称来自游戏内嵌语言资源（版权灰区，仅作显示用），
+  见 [ROADMAP.md](ROADMAP.md#四已知问题--已知-bug)。
 
 ## 参与
 
 这是一个原型，欢迎任何人接着改：
 
+- 先看 [ROADMAP.md](ROADMAP.md)：**已完成 / 计划中（含前提）/ 明确不做（含原因）/ 已知问题** 都写在那儿
 - 提 Issue：报 bug 请附上游戏版本、报错日志、复现步骤
 - 提 PR：改兼容层（`tool/src/Compat.cs`）最值钱，游戏版本一变这里就要动
 - 有新蓝图格式 / 功能想法，开讨论
@@ -283,7 +300,13 @@ MIT
 - **双击用浏览器打开即可**，不需要联网、不需要安装任何东西（画面和脚本全在内置）
 - 把 .bp 蓝图拖进去就能看：方块按类型着色、**斜坡画对角三角**、半砖画下半块、墙用斜纹、电线四色、促动器、油漆都能单独开关
 - 能直接编辑：画笔 / 橡皮 / 吸管、笔刷 1×1 / 3×3 / 5×5、逐格设斜坡 0-4、四色电线、漆
+- **泥土（TileID 0）能画了**：「当前属性」里 `方块` 填 `0`（或点调色板的「土块」）即可；
+  想只放墙不放方块就把「有方块」勾掉。这条依赖 `.bp` 的第 13 列，见下
 - **材质替换**：石头 → 大理石 这种规则可以存成映射表，也可以「点画布取源 → 一键替换全图」，先预览再应用，Ctrl+Z 能撤销
-- 保存出来的 .bp 与游戏完全兼容（12 列格式，列序不变）
+- 保存出来的 .bp 与游戏完全兼容（12 列格式，列序不变；**只有泥土行会多一个第 13 列 `,1`**）
 
-> 编辑器的源码、自测脚本在项目仓库 `editor/` 目录。
+> 格式扩展规则与兼容性见 [notes/bp-format-dirt.md](notes/bp-format-dirt.md)：
+> 第 13 列 `hasTile` 表示“本行 `type` 是真实方块（`0` 即泥土）”，缺省时沿用老语义
+> （`type=0` = 没有方块）。4 / 6 / 12 / 13 列都能读，不含泥土的蓝图保存后与旧版逐字节相同。
+
+> 编辑器的源码、自测脚本在项目仓库 `editor/` 目录（`editor/_selftest/format-dirt-test.ps1` 是泥土/兼容测试）。

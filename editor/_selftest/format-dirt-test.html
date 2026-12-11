@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>SELFTEST</title>
+<style>body{background:#0b0e12;color:#cfe;font:12px/1.5 Consolas,monospace;padding:14px}pre{white-space:pre-wrap}</style>
+</head><body><pre id="out">running...</pre>
+<script>
+
+const CELL_KEYS = ['type','wall','frameX','frameY','wire','actuator','slope','halfBrick','paint','wallPaint','hasTile'];
+
+/** 空格（新格子的默认值）：frameX/Y = -1 表示“运行时自动校准”；hasTile=0 表示没有方块 */
+function emptyCell() {
+  return { type:0, wall:0, frameX:-1, frameY:-1, wire:0, actuator:0, slope:0, halfBrick:0, paint:0, wallPaint:0, hasTile:0 };
+}
+function cloneCell(c) {
+  return { type:c.type, wall:c.wall, frameX:c.frameX, frameY:c.frameY, wire:c.wire,
+           actuator:c.actuator, slope:c.slope, halfBrick:c.halfBrick, paint:c.paint, wallPaint:c.wallPaint,
+           hasTile:c.hasTile };
+}
+function cellsEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  for (let i = 0; i < CELL_KEYS.length; i++) {
+    const k = CELL_KEYS[i];
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+function cellKey(x, y) { return x + ',' + y; }
+/** 空格 = 没有方块（hasTile=0，注意 type=0 并不等于没有方块：泥土就是 TileID 0）且没有墙/线/漆 */
+function isBlankCell(c) {
+  return !c.hasTile && c.wall === 0 && c.wire === 0 && c.actuator === 0 &&
+         c.slope === 0 && c.halfBrick === 0 && c.paint === 0 && c.wallPaint === 0;
+}
+
+/** 严格整数解析：等价于 .NET 的 int.Parse / ushort.Parse / byte.Parse（含范围检查） */
+function parseStrictNum(s, min, max) {
+  if (typeof s !== 'string') return null;
+  const t = s.trim();
+  if (!/^[+-]?[0-9]+$/.test(t)) return null;
+  const n = Number(t);
+  if (!Number.isFinite(n) || n < min || n > max) return null;
+  return n;
+}
+
+/**
+ * 解析 .bp 文本。
+ * 兼容规则与 Blueprint.cs 一致：
+ *   - 空行 / '#' 开头跳过
+ *   - 至少 4 列；>=6 列读 frameX/frameY；>=12 列读剩余 6 个字段
+ *   - 第 13 列（可选）hasTile：'1' = 本行 type 是真实方块（type=0 即泥土）；缺省时沿用老语义（type!=0 才算有方块）
+ *   - 单行解析失败只跳过该行（bad++），不中断
+ *   - 同一坐标重复出现时“先者为准”（与 C# Add 中的 ContainsKey 判断一致）
+ */
+function parseBlueprint(text) {
+  const cells = new Map();
+  let bad = 0, dup = 0, total = 0, blank = 0, comments = 0, dirt = 0;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const src = String(text == null ? '' : text).replace(/^\uFEFF/, '');
+  const lines = src.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line.length === 0) { blank++; continue; }
+    if (line.charCodeAt(0) === 35) { comments++; continue; }
+    total++;
+    const p = line.split(',');
+    if (p.length < 4) { bad++; continue; }
+    const x = parseStrictNum(p[0], -2147483648, 2147483647);
+    const y = parseStrictNum(p[1], -2147483648, 2147483647);
+    const type = parseStrictNum(p[2], 0, 65535);
+    const wall = parseStrictNum(p[3], 0, 65535);
+    if (x === null || y === null || type === null || wall === null) { bad++; continue; }
+    const c = emptyCell();
+    c.type = type;
+    c.wall = wall;
+    c.hasTile = type !== 0 ? 1 : 0;          // 老语义：type != 0 才算有方块
+    if (p.length >= 6) {
+      const fx = parseStrictNum(p[4], -32768, 32767);
+      const fy = parseStrictNum(p[5], -32768, 32767);
+      if (fx === null || fy === null) { bad++; continue; }
+      c.frameX = fx;
+      c.frameY = fy;
+    }
+    if (p.length >= 12) {
+      const wire = parseStrictNum(p[6], 0, 255);
+      const slope = parseStrictNum(p[8], 0, 255);
+      const paint = parseStrictNum(p[10], 0, 255);
+      const wpaint = parseStrictNum(p[11], 0, 255);
+      if (wire === null || slope === null || paint === null || wpaint === null) { bad++; continue; }
+      c.wire = wire;
+      c.actuator = p[7].trim() !== '0' ? 1 : 0;   // 与 C# 一致：非 "0" 即为真
+      c.slope = slope;
+      c.halfBrick = p[9].trim() !== '0' ? 1 : 0;
+      c.paint = paint;
+      c.wallPaint = wpaint;
+    }
+    // 第 13 列：hasTile（同样“非 0 即为真”）；type != 0 的行永远是有方块，不会被这一列抹掉
+    if (p.length >= 13) {
+      c.hasTile = p[12].trim() !== '0' ? 1 : 0;
+      if (type !== 0) c.hasTile = 1;
+    }
+    if (c.hasTile && c.type === 0) dirt++;
+    const k = cellKey(x, y);
+    if (cells.has(k)) { dup++; continue; }
+    cells.set(k, c);
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  const empty = cells.size === 0;
+  return {
+    cells, bad, dup, total, blank, comments, dirt,
+    minX: empty ? 0 : minX, minY: empty ? 0 : minY,
+    maxX: empty ? -1 : maxX, maxY: empty ? -1 : maxY,
+    width: empty ? 0 : Math.max(0, maxX + 1),
+    height: empty ? 0 : Math.max(0, maxY + 1)
+  };
+}
+
+/**
+ * 序列化：固定 11 列 + “泥土行补第 13 列”，列顺序不可变（游戏按 int/ushort/short/byte 逐列解析）。
+ * 只有 type==0 且 hasTile=1（泥土）的行才追加 `,1`；其余行与旧版输出**逐字节相同**。
+ */
+function serializeCells(cells) {
+  const out = [];
+  for (const [k, c] of cells) {
+    let line = k + ',' + c.type + ',' + c.wall + ',' +
+               c.frameX + ',' + c.frameY + ',' +
+               c.wire + ',' + (c.actuator ? 1 : 0) + ',' +
+               c.slope + ',' + (c.halfBrick ? 1 : 0) + ',' +
+               c.paint + ',' + c.wallPaint;
+    if (c.hasTile && c.type === 0) line += ',1';
+    out.push(line);
+  }
+  return out.join('\n') + (out.length ? '\n' : '');
+}
+
+/** 统计：方块/墙的种类分布（按数量降序） */
+function calcStats(cells) {
+  const byType = new Map(), byWall = new Map();
+  let tiles = 0, walls = 0, wires = 0, slopes = 0, halfs = 0, acts = 0, painted = 0;
+  for (const c of cells.values()) {
+    if (c.hasTile) { tiles++; byType.set(c.type, (byType.get(c.type) || 0) + 1); }
+    if (c.wall) { walls++; byWall.set(c.wall, (byWall.get(c.wall) || 0) + 1); }
+    if (c.wire & 15) wires++;
+    if (c.slope) slopes++;
+    if (c.halfBrick) halfs++;
+    if (c.actuator) acts++;
+    if (c.paint || c.wallPaint) painted++;
+  }
+  const sort = m => [...m.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+  return { total: cells.size, tiles, walls, wires, slopes, halfs, acts, painted,
+           byType: sort(byType), byWall: sort(byWall) };
+}
+
+/** 解析 "1=477" 形式的批量映射文本 */
+function parseMappingText(text) {
+  const out = [];
+  const badLines = [];
+  const lines = String(text || '').split(/[\r\n;]+/);
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line[0] === '#') continue;
+    const m = line.match(/^(\d+)\s*(?:=|->|→|:)\s*(\d+)$/);
+    if (!m) {
+      // 允许一行里塞多个 "1=477 2=38" 或 "1=477,2=38"
+      const parts = line.split(/[,，\s]+/).filter(Boolean);
+      let ok = parts.length > 0;
+      for (const p of parts) {
+        const mm = p.match(/^(\d+)\s*(?:=|->|→|:)\s*(\d+)$/);
+        if (!mm) { ok = false; break; }
+        out.push({ from: +mm[1], to: +mm[2] });
+      }
+      if (!ok) badLines.push(raw);
+      continue;
+    }
+    out.push({ from: +m[1], to: +m[2] });
+  }
+  return { mappings: out, bad: badLines };
+}
+
+/** 计算映射会命中哪些格子（不改数据） */
+function collectMappingHits(cells, mappings) {
+  const hits = new Set();
+  const fromTo = new Map();
+  for (const m of mappings) {
+    if (!Number.isFinite(m.from) || !Number.isFinite(m.to)) continue;
+    if (m.from === m.to) continue;
+    fromTo.set(m.from, m.to);
+  }
+  if (fromTo.size === 0) return { hits, count: 0 };
+  for (const [k, c] of cells) {
+    if (c.hasTile && fromTo.has(c.type)) hits.add(k);
+  }
+  return { hits, count: hits.size };
+}
+
+/**
+ * 一键替换：找出所有“有方块且 type === from”的格子（不改数据，只返回 key 列表）。
+ * from 可以是 0（泥土）——靠 hasTile 区分“泥土”与“没有方块”。
+ * 只匹配方块类型；wall / frame / slope / wire / paint 一律不动。
+ * selection 非空时只返回矩形选区内的格子（选区需已归一化为 x0<=x1, y0<=y1）。
+ */
+function collectReplaceHits(cells, from, to, selection) {
+  const out = [];
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from === to) return out;
+  for (const [k, c] of cells) {
+    if (!c.hasTile || c.type !== from) continue;
+    if (selection) {
+      const i = k.indexOf(',');
+      const x = +k.slice(0, i), y = +k.slice(i + 1);
+      if (x < selection.x0 || x > selection.x1 || y < selection.y0 || y > selection.y1) continue;
+    }
+    out.push(k);
+  }
+  return out;
+}
+
+/** 在副本上执行一键替换（自测用；UI 走带撤销的事务版本） */
+function applyReplaceInPlace(cells, from, to, selection) {
+  const keys = collectReplaceHits(cells, from, to, selection);
+  for (const k of keys) {
+    const c = cells.get(k);
+    if (!c) continue;
+    const nc = cloneCell(c);
+    nc.type = to;
+    nc.hasTile = 1;          // 目标 0 = 泥土，所以替换之后这一格一定“有方块”
+    cells.set(k, nc);
+  }
+  return keys.length;
+}
+
+</script>
+<script>
+window.onerror = function (msg, src, line, col, err) {
+  var pre = document.getElementById('out');
+  pre.textContent = 'HARNESS ERROR: ' + msg + ' @line ' + line + (err && err.stack ? ('\n' + err.stack) : '');
+  document.title = 'SELFTEST-ERROR';
+};
+const out = []; let fail = 0;
+function hdr(t) { out.push(''); out.push('=== ' + t + ' ==='); }
+function ok(n, c, extra) { out.push((c ? '  PASS  ' : '  FAIL  ') + n + (extra ? '   [' + extra + ']' : '')); if (!c) fail++; }
+
+/* ---------- 公共：按游戏端的列类型校验一行 ---------- */
+function gameColsOk(line) {
+  const p = line.split(',');
+  if (p.length !== 12 && p.length !== 13) return '列数 ' + p.length;
+  const num = (s, min, max) => {
+    if (!/^[+-]?[0-9]+$/.test(s.trim())) return false;
+    const n = Number(s); return n >= min && n <= max;
+  };
+  const intOk = [0, 1].every(i => num(p[i], -2147483648, 2147483647));
+  const ushOk = num(p[2], 0, 65535) && num(p[3], 0, 65535);
+  const shrOk = num(p[4], -32768, 32767) && num(p[5], -32768, 32767);
+  const bytOk = num(p[6], 0, 255) && num(p[8], 0, 255) && num(p[10], 0, 255) && num(p[11], 0, 255);
+  if (!intOk || !ushOk || !shrOk || !bytOk) return '字段越界';
+  if (p.length === 13 && !/^[01]$/.test(p[12].trim())) return '第 13 列不是 0/1';
+  return '';
+}
+const norm = t => String(t).replace(/\r\n/g, '\n').replace(/\n+$/, '');
+
+/* ---- A. 老文件（12 列）逐字节往返 + hasTile 语义 ---- */
+hdr('A  老文件 12 列：读入→保存 逐字节相同');
+const oldBp = [
+  '0,0,1,0,0,0,0,0,0,0,0,0',
+  '1,0,19,0,0,0,0,0,1,0,0,0',
+  '2,0,0,3,-1,-1,0,0,0,0,0,0',      // 纯墙格
+  '3,0,4,0,22,0,0,0,0,0,0,0',
+  '4,0,1,0,0,0,15,1,2,1,13,0'
+].join('\n') + '\n';
+const pa = parseBlueprint(oldBp);
+ok('5 格读入、无坏行', pa.cells.size === 5 && pa.bad === 0, 'cells=' + pa.cells.size + ' bad=' + pa.bad);
+ok('老文件没有泥土（dirt=0）', pa.dirt === 0, 'dirt=' + pa.dirt);
+ok('type!=0 的行 hasTile=1', pa.cells.get('0,0').hasTile === 1 && pa.cells.get('3,0').hasTile === 1);
+ok('纯墙格 hasTile=0（不会被当成方块）', pa.cells.get('2,0').hasTile === 0, 'hasTile=' + pa.cells.get('2,0').hasTile);
+const outA = serializeCells(pa.cells);
+ok('保存结果与原文件逐字节相同', norm(outA) === norm(oldBp), 'len ' + norm(outA).length + ' vs ' + norm(oldBp).length);
+ok('每行都能按游戏端列类型解析', norm(outA).split('\n').every(l => gameColsOk(l) === ''),
+   norm(outA).split('\n').map(gameColsOk).filter(Boolean).join(' / '));
+
+/* ---- B. 新格式：泥土行（第 13 列） ---- */
+hdr('B  新格式：type=0 + 第 13 列 = 泥土');
+const dirtText = [
+  '0,0,0,0,-1,-1,0,0,0,0,0,0,1',    // 泥土
+  '1,0,1,0,-1,-1,0,0,0,0,0,0',      // 石块（老格式）
+  '2,0,0,4,-1,-1,0,0,0,0,0,0',      // 纯墙（老格式）
+  '3,0,0,3,-1,-1,0,0,1,0,0,0,1',    // 泥土 + 墙 + 斜坡
+  '4,0,0,0,-1,-1,0,0,0,0,0,0,0'     // 第 13 列写 0 = 老语义（没有方块）
+].join('\n') + '\n';
+const pb = parseBlueprint(dirtText);
+ok('泥土计到 2 格', pb.dirt === 2, 'dirt=' + pb.dirt);
+const d0 = pb.cells.get('0,0');
+ok('泥土格：hasTile=1 且 type=0', d0.hasTile === 1 && d0.type === 0, 'type=' + d0.type + ' hasTile=' + d0.hasTile);
+ok('泥土格不是空格（isBlankCell=false）', isBlankCell(d0) === false);
+ok('泥土计入方块统计', calcStats(pb.cells).tiles === 3, 'tiles=' + calcStats(pb.cells).tiles);
+ok('统计里泥土 ID 是 0', calcStats(pb.cells).byType.some(x => x[0] === 0), JSON.stringify(calcStats(pb.cells).byType));
+const d3 = pb.cells.get('3,0');
+ok('泥土 + 斜坡：形状字段保留', d3.hasTile === 1 && d3.slope === 1 && d3.wall === 3, 'slope=' + d3.slope + ' wall=' + d3.wall);
+ok('第 13 列 =0 → 没有方块（老语义）', pb.cells.get('4,0').hasTile === 0);
+
+/* ---- C. 存→读：泥土能“重新打开” ---- */
+hdr('C  泥土格 存 → 再读（等于保存后重新打开）');
+const outB = serializeCells(pb.cells);
+const pb2 = parseBlueprint(outB);
+ok('保存输出仍是 5 行', outB.trim().split('\n').length === 5);
+ok('泥土行带第 13 列 ', outB.split('\n')[0] === '0,0,0,0,-1,-1,0,0,0,0,0,0,1', outB.split('\n')[0]);
+ok('纯墙行没被加第 13 列', outB.split('\n')[2] === '2,0,0,4,-1,-1,0,0,0,0,0,0', outB.split('\n')[2]);
+ok('石块行没被加第 13 列', outB.split('\n')[1] === '1,0,1,0,-1,-1,0,0,0,0,0,0', outB.split('\n')[1]);
+ok('再读回来仍然是 2 格泥土', pb2.dirt === 2, 'dirt=' + pb2.dirt);
+let sameAll = true, diffKey = '';
+for (const [k, c] of pb.cells) {
+  const c2 = pb2.cells.get(k);
+  if (!c2 || !cellsEqual(c, c2)) { sameAll = false; diffKey = k; break; }
+}
+ok('所有格子逐字段相同（含 hasTile）', sameAll, sameAll ? '' : ('first diff ' + diffKey));
+ok('二次往返幂等', serializeCells(pb2.cells) === outB);
+ok('带泥土的输出仍能按游戏端列类型解析', outB.trim().split('\n').every(l => gameColsOk(l) === ''),
+   outB.trim().split('\n').map(gameColsOk).filter(Boolean).join(' / '));
+
+/* ---- D. 老文件 4 / 6 列仍然可读 ---- */
+hdr('D  4 列 / 6 列老文件照旧');
+const pied = parseBlueprint('0,0,1,0\n1,0,18,5\n2,0,19,0,0,0\n');
+ok('3 格读入', pied.cells.size === 3, 'cells=' + pied.cells.size);
+ok('4 列行 hasTile=1 且帧=-1', pied.cells.get('0,0').hasTile === 1 && pied.cells.get('0,0').frameX === -1);
+ok('6 列行帧读到 0,0', pied.cells.get('2,0').frameX === 0 && pied.cells.get('2,0').hasTile === 1);
+
+/* ---- E. 画笔那一笔：泥土可按 hasTile 存下来 ---- */
+hdr('E  画笔落格（paintAt 的等价操作）：泥土不会被当空格删掉');
+const cellsE = new Map();
+function putLike(x, y, cell) {               // 与 putCell 同一判定
+  const k = cellKey(x, y);
+  if (!cell || isBlankCell(cell)) cellsE.delete(k); else cellsE.set(k, cell);
+}
+const dirtBrush = cloneCell(emptyCell()); dirtBrush.type = 0; dirtBrush.hasTile = 1;
+putLike(0, 0, dirtBrush);
+const wallBrush = cloneCell(emptyCell()); wallBrush.wall = 4;      // 只放墙：hasTile=0
+putLike(1, 0, wallBrush);
+ok('泥土格被真正写入', cellsE.has('0,0'), 'keys=' + [...cellsE.keys()].join(' '));
+ok('纯墙格也被写入', cellsE.has('1,0'));
+ok('空格仍然被删掉', (() => { putLike(2, 0, cloneCell(emptyCell())); return !cellsE.has('2,0'); })());
+const outE = serializeCells(cellsE);
+ok('序列化后泥土行带第 13 列', outE.split('\n')[0] === '0,0,0,0,-1,-1,0,0,0,0,0,0,1', outE.split('\n')[0]);
+ok('序列化后纯墙行是 12 列', outE.split('\n')[1] === '1,0,0,4,-1,-1,0,0,0,0,0,0', outE.split('\n')[1]);
+ok('吸管式复制（cloneCell）保留 hasTile', cloneCell(dirtBrush).hasTile === 1 && cellsEqual(dirtBrush, cloneCell(dirtBrush)));
+
+/* ---- F. 一键替换：石块 → 泥土 / 泥土 → 石块 ---- */
+hdr('F  一键替换 0 = 泥土');
+const fCells = parseBlueprint('0,0,1,0\n1,0,1,0,0,0,0,0,0,0,0,0,0\n2,0,0,5,-1,-1,0,0,0,0,0,0\n').cells;
+const nToDirt = applyReplaceInPlace(fCells, 1, 0, null);
+ok('石块 → 泥土 命中 2 格', nToDirt === 2, 'n=' + nToDirt);
+ok('替换后是泥土（hasTile=1, type=0）', fCells.get('0,0').hasTile === 1 && fCells.get('0,0').type === 0);
+ok('替换不会把纯墙格算进去', fCells.get('2,0').hasTile === 0);
+const nBack = applyReplaceInPlace(fCells, 0, 38, null);
+ok('泥土 → 灰砖 命中 2 格（from=0 可当源）', nBack === 2, 'n=' + nBack);
+ok('替换后 hasTile 仍为 1', fCells.get('0,0').hasTile === 1 && fCells.get('0,0').type === 38);
+
+/* ---- G. 混合文件：泥土 + 老行 + 坏行 ---- */
+hdr('G  混合文件（泥土 + 老格式 + 坏行）');
+const mixText = [
+  '# 注释',
+  '0,0,1,0',
+  '1,0,0,0,-1,-1,0,0,0,0,0,0,1',
+  '2,0,0,7,-1,-1,0,0,0,0,0,0',
+  '3,0,70000,0',
+  ''
+].join('\n');
+const pm = parseBlueprint(mixText);
+ok('有效 3 格、坏行 1 行', pm.cells.size === 3 && pm.bad === 1, 'cells=' + pm.cells.size + ' bad=' + pm.bad);
+ok('泥土 1 格', pm.dirt === 1, 'dirt=' + pm.dirt);
+const outM = serializeCells(pm.cells);
+ok('混合文件保存后逐行符合预期',
+   outM === '0,0,1,0,-1,-1,0,0,0,0,0,0\n1,0,0,0,-1,-1,0,0,0,0,0,0,1\n2,0,0,7,-1,-1,0,0,0,0,0,0\n',
+   outM.replace(/\n/g, ' | '));
+
+/* ---- 收尾 ---- */
+out.push('');
+out.push('=========================================');
+out.push(fail === 0 ? ('RESULT: ALL PASS (' + out.filter(l => l.indexOf('PASS') >= 0).length + ' checks)')
+                    : ('RESULT: ' + fail + ' FAILED'));
+out.push('=========================================');
+document.getElementById('out').textContent = out.join('\n');
+document.title = fail === 0 ? 'SELFTEST-OK' : 'SELFTEST-FAIL';
+</script>
+</body></html>

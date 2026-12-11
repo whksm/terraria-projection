@@ -119,7 +119,7 @@ namespace ProjectionMod
             foreach (BpEntry e in bp.Entries)
             {
                 BpCell c = e.cell;
-                if (c.type == 0) continue;                              // 墙暂不打印
+                if (!c.hasTile) continue;                               // 没有方块（纯墙格/电线格）
                 if (!Renderer.PassesLayer(e.bx, e.by)) continue;
                 if (c.type >= Main.tileFrameImportant.Length) continue;
                 bool platform = WorldUtil.IsPlatform(c.type);
@@ -184,7 +184,7 @@ namespace ProjectionMod
             int useSlot = tileSlots[want.type];
             Item it = pl.inventory[useSlot];
             int type = it.createTile;
-            if (type <= 0 || it.stack <= 0) return false;
+            if (type < 0 || it.stack <= 0) return false;   // -1 = 不是放置物；0 = 泥土，合法
             if (type != want.type) return false;
 
             bool isPlatform = WorldUtil.IsPlatform((ushort)type);
@@ -215,7 +215,7 @@ namespace ProjectionMod
             return true;
         }
 
-        /// <summary>背包 createTile → 第一个非空槽位；与旧 FindItem 的“按 type 精确匹配”语义一致。</summary>
+        /// <summary>背包 createTile → 第一个非空槽位（-1 = 不放方块；0 = 泥土也算）。</summary>
         private static Dictionary<int, int> BuildTileSlots(Player pl)
         {
             Dictionary<int, int> map = new Dictionary<int, int>();
@@ -224,7 +224,7 @@ namespace ProjectionMod
             for (int i = 0; i < n; i++)
             {
                 Item it = pl.inventory[i];
-                if (it == null || it.stack <= 0 || it.createTile <= 0) continue;
+                if (it == null || it.stack <= 0 || it.createTile < 0) continue;
                 if (!map.ContainsKey(it.createTile)) map[it.createTile] = i;
             }
             return map;
@@ -794,7 +794,7 @@ namespace ProjectionMod
         {
             foreach (BpEntry e in bp.Entries)
             {
-                if (e.cell.type == 0) continue;
+                if (!e.cell.hasTile) continue;
                 int x = bp.OriginX + e.bx;
                 int y = bp.OriginY + e.by;
                 Tile t;

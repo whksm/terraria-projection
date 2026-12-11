@@ -203,9 +203,19 @@ The release ships a single-file browser editor, `蓝图编辑器.html`:
 - Edit directly: brush / eraser / eyedropper, 1×1 / 3×3 / 5×5 brushes, per-tile slope 0-4, four wire colours, paint
 - **Material replacement**: rules like stone → marble can be saved as a mapping table, or pick a source on the canvas
   and "replace everywhere" — preview first, then apply, `Ctrl+Z` to undo
-- The saved `.bp` is fully compatible with the game (12-column format, same column order)
+- **Dirt (TileID 0) can be drawn now**: set the brush block id to `0` (or pick "土块" in the palette);
+  untick "有方块" to paint a wall-only cell
+- The saved `.bp` is fully compatible with the game (same column order). Only **dirt rows** get an extra
+  13th column `,1` (`hasTile` = "this row's `type` is a real block"); blueprints without dirt are saved
+  byte-for-byte identical to the old format. See [notes/bp-format-dirt.md](notes/bp-format-dirt.md).
 
-> The editor's source and self-test script live in the `editor/` folder of the repository.
+> The editor's source and self-test scripts live in the `editor/` folder
+> (`editor/_selftest/format-dirt-test.ps1` covers dirt + old-file compatibility).
+
+## Roadmap
+
+What is done, what is planned (with its preconditions) and what we explicitly will **not** do
+(plus why) is in [ROADMAP.md](ROADMAP.md) (Chinese).
 
 ## Directory layout
 

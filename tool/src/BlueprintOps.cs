@@ -181,11 +181,11 @@ namespace ProjectionMod
                     int wy = bp.OriginY + e.by;
                     Tile t;
                     if (!WorldUtil.TryTile(wx, wy, out t)) { miss++; if (cell.wall != 0) missWall++; continue; }
-                    bool missBlock = cell.type != 0 && !t.active();
+                    bool missBlock = cell.hasTile && !t.active();
                     bool missWallCell = cell.wall != 0 && t.wall == 0;
                     if (missWallCell) missWall++;
                     if (missBlock || missWallCell) { miss++; continue; }
-                    if ((cell.type != 0 && t.type != cell.type) ||
+                    if ((cell.hasTile && t.type != cell.type) ||
                         (cell.wall != 0 && t.wall != cell.wall))
                     {
                         wrong++;

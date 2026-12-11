@@ -53,6 +53,7 @@ namespace ProjectionMod
         public static BpCell CellFromTile(Tile t)
         {
             BpCell c;
+            c.hasTile = t.active();                  // 泥土（TileID 0）也是 active，靠 hasTile 记下来
             c.type = t.active() ? t.type : (ushort)0;
             c.wall = t.wall;
             c.frameX = t.frameX;
@@ -95,11 +96,11 @@ namespace ProjectionMod
             return t.active() || t.wall != 0;
         }
 
-        /// <summary>物品能否满足该蓝图格（方块或墙）。</summary>
+        /// <summary>物品能否满足该蓝图格（方块或墙）。按 Item.createTile/createWall 匹配，不看 consumable。</summary>
         public static bool ItemMatches(Item it, BpCell cell)
         {
             if (it == null || it.stack <= 0) return false;
-            if (cell.type != 0 && it.createTile == cell.type) return true;
+            if (cell.hasTile && it.createTile >= 0 && it.createTile == cell.type) return true;
             if (cell.wall != 0 && it.createWall == cell.wall) return true;
             return false;
         }
@@ -125,7 +126,7 @@ namespace ProjectionMod
         public static bool CanLikelyPlace(int x, int y, BpCell cell)
         {
             if (!InWorld(x, y)) return false;
-            if (cell.type != 0 && TileID.Sets.Torches[cell.type])
+            if (cell.hasTile && TileID.Sets.Torches[cell.type])
             {
                 Tile t = Main.tile[x, y];
                 if (t.wall != 0) return true;          // 有背景墙可挂

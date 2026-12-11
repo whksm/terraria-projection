@@ -650,7 +650,7 @@ namespace ProjectionMod
                     FieldInfo f = Compat.Field(typeof(TextureAssets), "Tile");
                     _tileAssets = (Array)f.GetValue(null);
                 }
-                if (type <= 0 || type >= _tileAssets.Length) return null;
+                if (type < 0 || type >= _tileAssets.Length) return null;
                 object asset = _tileAssets.GetValue(type);
                 if (asset == null) return null;
                 Texture2D t = AssetValue(asset);
@@ -709,7 +709,7 @@ namespace ProjectionMod
                 HashSet<int> wts = new HashSet<int>();
                 foreach (BpEntry e in bp.Entries)
                 {
-                    if (e.cell.type != 0) tts.Add(e.cell.type);
+                    if (e.cell.hasTile) tts.Add(e.cell.type);
                     if (e.cell.wall != 0) wts.Add(e.cell.wall);
                 }
                 int cx = Main.spawnTileX;
@@ -838,7 +838,7 @@ namespace ProjectionMod
                 Tile t = Main.tile[tx, ty];
                 bool wActive = t.active();
                 bool wWall = t.wall != 0;
-                bool wantTile = cell.type != 0;
+                bool wantTile = cell.hasTile;
                 bool wantWall = cell.wall != 0;
 
                 if (wantTile)
@@ -1075,7 +1075,17 @@ namespace ProjectionMod
             sb.Draw(px, new Rectangle(dx + 14, dy, 2, 16), core);
         }
 
-        /// <summary>重建材料清单：按蓝图缺失格统计所需物品（约每 0.5 秒一次）。</summary>
+        /// <summary>
+        /// 重建材料清单：按蓝图缺失格统计所需材料（约每 0.5 秒一次）。
+        ///
+        /// ★ 统计口径是「方块/墙**类型**」，不是「物品 ID」：
+        ///   同一种方块可能有多种物品能放（普通材料 + 法杖类，例如蜂巢魔棒 1129 → 蜂巢块 225，
+        ///   骨棒 29 → 骨头块、树叶魔棒 740 / 生命木魔棒 832 → 木材族）。旧实现只认
+        ///   `_tileToItem[类型]` 的那一个物品 ID，于是背包里只有魔棒时仍报“缺蜂巢块”。
+        ///   现在按 `Item.createTile == 类型` 匹配所有能放它的物品；再按 `Item.consumable` 决定供应量：
+        ///   - consumable == true（普通材料）：能顶 `stack` 格；
+        ///   - consumable == false（魔棒/法杖）：原版放置**不扣数量** → 视为无限，该类型直接算“够”。
+        /// </summary>
         private static void RebuildMaterials()
         {
             try
@@ -1083,24 +1093,21 @@ namespace ProjectionMod
                 EnsureItemMaps();
                 _matLines.Clear();
                 if (Current == null) return;
-                Dictionary<int, int> counts = new Dictionary<int, int>();
+
+                // 1) 还缺的格：方块与墙分开记数（同一个 ID 在两张表里含义不同）
+                Dictionary<int, int> needTile = new Dictionary<int, int>();
+                Dictionary<int, int> needWall = new Dictionary<int, int>();
                 foreach (BpEntry e in Current.Entries)
                 {
                     BpCell c = e.cell;
                     if (c.IsEmpty) continue;
                     Tile t;
                     if (!WorldUtil.TryTile(Current.OriginX + e.bx, Current.OriginY + e.by, out t)) continue;
-                    int item = -1;
-                    if (c.type != 0 && !t.active()) item = MapItem(_tileToItem, c.type);
-                    else if (c.wall != 0 && t.wall == 0) item = MapItem(_wallToItem, c.wall);
-                    if (item < 0) continue;
-                    int n;
-                    counts.TryGetValue(item, out n);
-                    counts[item] = n + 1;
+                    if (c.hasTile && !t.active()) AddNeed(needTile, c.type);
+                    else if (c.wall != 0 && t.wall == 0) AddNeed(needWall, c.wall);
                 }
-                List<KeyValuePair<int, int>> sorted = new List<KeyValuePair<int, int>>(counts);
 
-                // 扣掉背包 + 快捷栏已有数量（Item 是引用类型，直接读 stack）
+                // 2) 扣掉背包里能放它的东西（含 consumable == false 的魔棒）
                 Player pl = WorldUtil.LocalPlayer;
                 if (pl != null && pl.inventory != null)
                 {
@@ -1109,31 +1116,67 @@ namespace ProjectionMod
                     {
                         Item it = pl.inventory[i];
                         if (it == null || it.stack <= 0) continue;
-                        int have;
-                        if (!counts.TryGetValue(it.type, out have)) continue;
-                        counts[it.type] = have - it.stack;
+                        // 不消耗 → 供应量相当于无限（int.MaxValue 表示“放多少都够”）
+                        int supply = it.consumable ? it.stack : int.MaxValue;
+                        if (it.createTile >= 0 && needTile.ContainsKey(it.createTile))
+                            ConsumeNeed(needTile, it.createTile, supply);
+                        if (it.createWall >= 0 && needWall.ContainsKey(it.createWall))
+                            ConsumeNeed(needWall, it.createWall, supply);
                     }
                 }
 
-                // 只保留仍缺的
-                sorted.Clear();
-                foreach (KeyValuePair<int, int> kv in counts)
-                    if (kv.Value > 0) sorted.Add(kv);
-                sorted.Sort(delegate(KeyValuePair<int, int> a, KeyValuePair<int, int> b)
-                { return b.Value.CompareTo(a.Value); });
-                for (int i = 0; i < sorted.Count && i < 6; i++)
-                {
-                    string name;
-                    try { name = Lang.GetItemNameValue(sorted[i].Key); }
-                    catch { name = "#" + sorted[i].Key; }
-                    _matLines.Add(name + " x" + sorted[i].Value);
-                }
+                // 3) 只保留仍缺的：方块在前、墙在后，各自按缺口降序，最多 6 行
+                List<KeyValuePair<int, int>> tileRows = ToRows(needTile);
+                List<KeyValuePair<int, int>> wallRows = ToRows(needWall);
+                for (int i = 0; i < tileRows.Count && _matLines.Count < 6; i++)
+                    _matLines.Add(ItemName(MapItem(_tileToItem, (ushort)tileRows[i].Key)) +
+                        " x" + tileRows[i].Value);
+                for (int i = 0; i < wallRows.Count && _matLines.Count < 6; i++)
+                    _matLines.Add(ItemName(MapItem(_wallToItem, (ushort)wallRows[i].Key)) +
+                        " x" + wallRows[i].Value + "（墙）");
                 if (_matLines.Count == 0) _matLines.Add("材料齐全 ✓");
             }
             catch { _matLines.Clear(); }
         }
 
-        /// <summary>构建 方块ID→物品ID / 墙ID→物品ID 反查表（用游戏内容表）。</summary>
+        private static void AddNeed(Dictionary<int, int> d, int key)
+        {
+            int n;
+            d.TryGetValue(key, out n);
+            d[key] = n + 1;
+        }
+
+        /// <summary>扣供应量；supply == int.MaxValue 表示不消耗物品（够用）。</summary>
+        private static void ConsumeNeed(Dictionary<int, int> d, int key, int supply)
+        {
+            int n;
+            if (!d.TryGetValue(key, out n)) return;
+            d[key] = supply >= int.MaxValue ? 0 : n - supply;
+        }
+
+        private static List<KeyValuePair<int, int>> ToRows(Dictionary<int, int> d)
+        {
+            List<KeyValuePair<int, int>> rows = new List<KeyValuePair<int, int>>();
+            foreach (KeyValuePair<int, int> kv in d)
+                if (kv.Value > 0) rows.Add(kv);
+            rows.Sort(delegate(KeyValuePair<int, int> a, KeyValuePair<int, int> b)
+            { return b.Value.CompareTo(a.Value); });
+            return rows;
+        }
+
+        private static string ItemName(int itemType)
+        {
+            if (itemType < 0) return "未知材料";
+            try { return Lang.GetItemNameValue(itemType); }
+            catch { return "#" + itemType; }
+        }
+
+        /// <summary>
+        /// 构建 方块ID→物品ID / 墙ID→物品ID 反查表（用游戏内容表）。
+        /// 两遍：先只收 consumable == true 的“普通材料”（显示名更像材料：蜂巢块而不是蜂巢魔棒），
+        /// 第二遍再给没人认领的类型补上非消耗放置物（魔棒/法杖类）。
+        /// 注意 createTile/createWall 的“不能放”是 **-1**，0 是合法的泥土方块（TileID 0）。
+        /// </summary>
         private static void EnsureItemMaps()
         {
             if (_tileToItem != null) return;
@@ -1143,17 +1186,56 @@ namespace ProjectionMod
             {
                 FieldInfo f = Compat.Field(typeof(ContentSamples), "ItemsByType");
                 IDictionary d = (IDictionary)f.GetValue(null);
-                foreach (DictionaryEntry de in d)
+                for (int pass = 0; pass < 2; pass++)
                 {
-                    Item it = de.Value as Item;
-                    if (it == null) continue;
-                    if (it.createTile > 0 && !_tileToItem.ContainsKey(it.createTile))
-                        _tileToItem[it.createTile] = it.type;
-                    if (it.createWall > 0 && !_wallToItem.ContainsKey(it.createWall))
-                        _wallToItem[it.createWall] = it.type;
+                    bool wantConsumable = pass == 0;
+                    foreach (DictionaryEntry de in d)
+                    {
+                        Item it = de.Value as Item;
+                        if (it == null) continue;
+                        if (it.consumable != wantConsumable) continue;
+                        if (it.createTile >= 0 && !_tileToItem.ContainsKey(it.createTile))
+                            _tileToItem[it.createTile] = it.type;
+                        if (it.createWall >= 0 && !_wallToItem.ContainsKey(it.createWall))
+                            _wallToItem[it.createWall] = it.type;
+                    }
                 }
+                LogNonConsumablePlaceables(d);
             }
             catch { /* 失败则 HUD 静默无内容 */ }
+        }
+
+        private static bool _nonConsumableLogged;
+
+        /// <summary>
+        /// 把“能放方块/墙、但 consumable == false”的物品（法杖类）在日志里列一次，
+        /// 确认 #2 修的是整类问题，不是只处理蜂巢魔棒一个特例。
+        /// </summary>
+        private static void LogNonConsumablePlaceables(IDictionary items)
+        {
+            if (_nonConsumableLogged) return;
+            _nonConsumableLogged = true;
+            try
+            {
+                List<string> names = new List<string>();
+                foreach (DictionaryEntry de in items)
+                {
+                    Item it = de.Value as Item;
+                    if (it == null || it.consumable) continue;
+                    bool tile = it.createTile >= 0;
+                    bool wall = it.createWall >= 0;
+                    if (!tile && !wall) continue;
+                    string nm;
+                    try { nm = it.Name; } catch { nm = "?"; }
+                    names.Add("item=" + it.type + " " + nm +
+                        (tile ? " tile=" + it.createTile : "") +
+                        (wall ? " wall=" + it.createWall : ""));
+                }
+                names.Sort(StringComparer.OrdinalIgnoreCase);
+                Bootstrap.Log("材料清单: 非消耗放置物品（原版放置不扣数量）共 " + names.Count + " 个: " +
+                    (names.Count == 0 ? "无" : string.Join(" | ", names.ToArray())));
+            }
+            catch { }
         }
 
         private static int MapItem(Dictionary<int, int> map, ushort key)

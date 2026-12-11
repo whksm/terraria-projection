@@ -1,7 +1,11 @@
 // Blueprint.cs —— 蓝图数据模型（预解析结构，避免每帧字符串解析）
-// 文本格式: x,y,type,wall,frameX,frameY[,wire,actuator,slope,halfBrick,paint,wallPaint]
+// 文本格式: x,y,type,wall,frameX,frameY[,wire,actuator,slope,halfBrick,paint,wallPaint[,hasTile]]
 //   前 6 字段兼容旧蓝图；后 6 字段记录电线/促动器/斜坡/半砖/油漆（新保存的建筑都会带上）。
-//   type=TileID（0=无方块） wall=WallID（0=无墙）
+//   type=TileID wall=WallID（0=无墙）
+//   ★ 泥土的 TileID 就是 0，与老的“type=0 表示没有方块”冲突 —— 所以新增**可选的第 13 列**
+//     hasTile：1 = 本行 type 是真实方块（type=0 即泥土）；0 或整列缺省 = 老语义（type=0 无方块）。
+//     只在该行是“泥土”时追加这一列，其余行输出与旧版逐字节相同（老文件往返不变）。
+//     老版本程序读到 13 列也不会报错：它只看前 12 列，泥土格会被当成空地（已知的前向兼容折衷）。
 // 兼容 .NET Framework 4.0（C# 5 语法）。
 
 using System;
@@ -12,11 +16,14 @@ namespace ProjectionMod
 {
     public struct BpCell
     {
-        public ushort type;   // TileID，0 = 无方块
+        public ushort type;   // TileID（0 只有配合 hasTile 才有意义：真方块 = 泥土）
         public ushort wall;   // WallID，0 = 无墙
         public short frameX;  // 贴图帧（默认 -1 = 运行时校准）
         public short frameY;
         public bool hasFrame;
+
+        /// <summary>该格是否有方块。type==0 且本值为 true = 泥土（TileID 0）。</summary>
+        public bool hasTile;
 
         public byte wire;      // 电线位 bit0..3 = 红/蓝/绿/黄
         public bool actuator;  // 促动器
@@ -25,7 +32,7 @@ namespace ProjectionMod
         public byte paint;     // 方块漆
         public byte wallPaint; // 墙漆
 
-        public bool IsEmpty { get { return type == 0 && wall == 0; } }
+        public bool IsEmpty { get { return !hasTile && wall == 0; } }
     }
 
     /// <summary>预解析条目：渲染/统计热路径直接遍历，不再 Split 字符串。</summary>
@@ -99,6 +106,7 @@ namespace ProjectionMod
                     BpCell c;
                     c.type = ushort.Parse(p[2].Trim());
                     c.wall = ushort.Parse(p[3].Trim());
+                    c.hasTile = c.type != 0;          // 老语义：type != 0 才算有方块
                     c.hasFrame = false;
                     c.frameX = -1;
                     c.frameY = -1;
@@ -123,6 +131,12 @@ namespace ProjectionMod
                         c.paint = byte.Parse(p[10].Trim());
                         c.wallPaint = byte.Parse(p[11].Trim());
                     }
+                    // 第 13 列（可选）：hasTile。缺省时保持老语义；type != 0 的行永远是“有方块”
+                    if (p.Length >= 13)
+                    {
+                        c.hasTile = p[12].Trim() != "0";
+                        if (c.type != 0) c.hasTile = true;
+                    }
                     bp.Add(x, y, c);
                 }
                 catch { /* 忽略坏行 */ }
@@ -130,17 +144,21 @@ namespace ProjectionMod
             return bp;
         }
 
-        /// <summary>保存为文本文件（含帧与电线/促动器/斜坡/油漆）。</summary>
+        /// <summary>保存为文本文件（含帧与电线/促动器/斜坡/油漆；泥土追加第 13 列）。</summary>
         public void Save(string path)
         {
             List<string> lines = new List<string>();
             foreach (BpEntry e in Entries)
             {
                 BpCell c = e.cell;
-                lines.Add(Key(e.bx, e.by) + "," + c.type + "," + c.wall +
+                string line = Key(e.bx, e.by) + "," + c.type + "," + c.wall +
                     "," + c.frameX + "," + c.frameY +
                     "," + c.wire + "," + (c.actuator ? 1 : 0) + "," + c.slope +
-                    "," + (c.halfBrick ? 1 : 0) + "," + c.paint + "," + c.wallPaint);
+                    "," + (c.halfBrick ? 1 : 0) + "," + c.paint + "," + c.wallPaint;
+                // 只有“type==0 但真的是方块”（泥土）才追加第 13 列；
+                // 其余行与旧格式逐字节相同 → 不含泥土的老蓝图保存回来不变。
+                if (c.hasTile && c.type == 0) line += ",1";
+                lines.Add(line);
             }
             File.WriteAllLines(path, lines.ToArray());
         }

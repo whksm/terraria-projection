@@ -338,6 +338,8 @@
         <div class="row">
           <label>方块</label>
           <input type="number" id="fType" min="0" max="65535" step="1" value="1">
+          <label class="chk" style="width:auto" title="取消勾选 = 这一格只放墙/电线，不放方块">
+            <input type="checkbox" id="fHasTile" checked> 有方块</label>
           <span class="nm" id="fTypeName">石块</span>
         </div>
         <div class="row">
@@ -424,8 +426,10 @@
     </details>
 
     <div class="warnBox">
-      <b>注意：</b>本格式里 <code>type=0</code> 表示“没有方块”，而游戏内
-      <b>泥土的 TileID 也是 0</b>，所以泥土格无法用 .bp 表示（读入时会被当成空地）。
+      <b>泥土（ID 0）现在能画了：</b>游戏里泥土的 TileID 就是 <code>0</code>，而老格式用
+      <code>type=0</code> 表示“没有方块”。现在多了一个**可选的第 13 列</b>
+      <code>,1</code>：写了它 = 这一行的 <code>type</code> 是真方块（<code>0</code> 即泥土）。
+      只有泥土行会多这一列，其它行与老版本逐字节相同。想只放墙不放方块，就把「有方块」勾掉。
     </div>
   </aside>
 
@@ -508,9 +512,11 @@
       <h3>文件格式</h3>
       <div class="body">
         <div class="hint" style="line-height:1.7">
-          <code>x,y,type,wall,frameX,frameY,wire,actuator,slope,halfBrick,paint,wallPaint</code><br>
-          保存时固定输出 12 列；帧未知写 <code>-1</code>。<br>
-          载入兼容 4 / 6 / 12 列，<code>#</code> 注释与空行跳过。
+          <code>x,y,type,wall,frameX,frameY,wire,actuator,slope,halfBrick,paint,wallPaint[,hasTile]</code><br>
+          保存固定输出 11 列 + <b>泥土行补第 13 列 <code>,1</code></b>；帧未知写 <code>-1</code>。<br>
+          载入兼容 4 / 6 / 12 / 13 列，<code>#</code> 注释与空行跳过。<br>
+          第 13 列只表示「这一行的 <code>type</code> 是真方块」——泥土是 <code>0,0,...,1</code>；
+          没有它时沿用老语义（<code>type=0</code> = 没有方块）。
         </div>
       </div>
     </div>
@@ -539,20 +545,22 @@
 /* ============================================================
  * 泰拉瑞亚蓝图编辑器 —— 单文件离线版
  * .bp 格式：x,y,type,wall,frameX,frameY,wire,actuator,slope,halfBrick,paint,wallPaint
+ *           [,hasTile]  ← 可选第 13 列：1 = 本行 type 是真实方块（type=0 即泥土）
  * 与 tool/src/Blueprint.cs 的读写行为保持一致。
  * ============================================================ */
 
 /* ==================== 纯逻辑核心 ==================== */
 /* @core-begin */
-const CELL_KEYS = ['type','wall','frameX','frameY','wire','actuator','slope','halfBrick','paint','wallPaint'];
+const CELL_KEYS = ['type','wall','frameX','frameY','wire','actuator','slope','halfBrick','paint','wallPaint','hasTile'];
 
-/** 空格（新格子的默认值）：frameX/Y = -1 表示“运行时自动校准” */
+/** 空格（新格子的默认值）：frameX/Y = -1 表示“运行时自动校准”；hasTile=0 表示没有方块 */
 function emptyCell() {
-  return { type:0, wall:0, frameX:-1, frameY:-1, wire:0, actuator:0, slope:0, halfBrick:0, paint:0, wallPaint:0 };
+  return { type:0, wall:0, frameX:-1, frameY:-1, wire:0, actuator:0, slope:0, halfBrick:0, paint:0, wallPaint:0, hasTile:0 };
 }
 function cloneCell(c) {
   return { type:c.type, wall:c.wall, frameX:c.frameX, frameY:c.frameY, wire:c.wire,
-           actuator:c.actuator, slope:c.slope, halfBrick:c.halfBrick, paint:c.paint, wallPaint:c.wallPaint };
+           actuator:c.actuator, slope:c.slope, halfBrick:c.halfBrick, paint:c.paint, wallPaint:c.wallPaint,
+           hasTile:c.hasTile };
 }
 function cellsEqual(a, b) {
   if (a === b) return true;
@@ -564,8 +572,9 @@ function cellsEqual(a, b) {
   return true;
 }
 function cellKey(x, y) { return x + ',' + y; }
+/** 空格 = 没有方块（hasTile=0，注意 type=0 并不等于没有方块：泥土就是 TileID 0）且没有墙/线/漆 */
 function isBlankCell(c) {
-  return c.type === 0 && c.wall === 0 && c.wire === 0 && c.actuator === 0 &&
+  return !c.hasTile && c.wall === 0 && c.wire === 0 && c.actuator === 0 &&
          c.slope === 0 && c.halfBrick === 0 && c.paint === 0 && c.wallPaint === 0;
 }
 
@@ -584,12 +593,13 @@ function parseStrictNum(s, min, max) {
  * 兼容规则与 Blueprint.cs 一致：
  *   - 空行 / '#' 开头跳过
  *   - 至少 4 列；>=6 列读 frameX/frameY；>=12 列读剩余 6 个字段
+ *   - 第 13 列（可选）hasTile：'1' = 本行 type 是真实方块（type=0 即泥土）；缺省时沿用老语义（type!=0 才算有方块）
  *   - 单行解析失败只跳过该行（bad++），不中断
  *   - 同一坐标重复出现时“先者为准”（与 C# Add 中的 ContainsKey 判断一致）
  */
 function parseBlueprint(text) {
   const cells = new Map();
-  let bad = 0, dup = 0, total = 0, blank = 0, comments = 0;
+  let bad = 0, dup = 0, total = 0, blank = 0, comments = 0, dirt = 0;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   const src = String(text == null ? '' : text).replace(/^\uFEFF/, '');
   const lines = src.split(/\r?\n/);
@@ -608,6 +618,7 @@ function parseBlueprint(text) {
     const c = emptyCell();
     c.type = type;
     c.wall = wall;
+    c.hasTile = type !== 0 ? 1 : 0;          // 老语义：type != 0 才算有方块
     if (p.length >= 6) {
       const fx = parseStrictNum(p[4], -32768, 32767);
       const fy = parseStrictNum(p[5], -32768, 32767);
@@ -628,6 +639,12 @@ function parseBlueprint(text) {
       c.paint = paint;
       c.wallPaint = wpaint;
     }
+    // 第 13 列：hasTile（同样“非 0 即为真”）；type != 0 的行永远是有方块，不会被这一列抹掉
+    if (p.length >= 13) {
+      c.hasTile = p[12].trim() !== '0' ? 1 : 0;
+      if (type !== 0) c.hasTile = 1;
+    }
+    if (c.hasTile && c.type === 0) dirt++;
     const k = cellKey(x, y);
     if (cells.has(k)) { dup++; continue; }
     cells.set(k, c);
@@ -638,7 +655,7 @@ function parseBlueprint(text) {
   }
   const empty = cells.size === 0;
   return {
-    cells, bad, dup, total, blank, comments,
+    cells, bad, dup, total, blank, comments, dirt,
     minX: empty ? 0 : minX, minY: empty ? 0 : minY,
     maxX: empty ? -1 : maxX, maxY: empty ? -1 : maxY,
     width: empty ? 0 : Math.max(0, maxX + 1),
@@ -646,15 +663,20 @@ function parseBlueprint(text) {
   };
 }
 
-/** 序列化：固定 12 列，列顺序不可变（游戏按 int/ushort/short/byte 逐列解析） */
+/**
+ * 序列化：固定 11 列 + “泥土行补第 13 列”，列顺序不可变（游戏按 int/ushort/short/byte 逐列解析）。
+ * 只有 type==0 且 hasTile=1（泥土）的行才追加 `,1`；其余行与旧版输出**逐字节相同**。
+ */
 function serializeCells(cells) {
   const out = [];
   for (const [k, c] of cells) {
-    out.push(k + ',' + c.type + ',' + c.wall + ',' +
-             c.frameX + ',' + c.frameY + ',' +
-             c.wire + ',' + (c.actuator ? 1 : 0) + ',' +
-             c.slope + ',' + (c.halfBrick ? 1 : 0) + ',' +
-             c.paint + ',' + c.wallPaint);
+    let line = k + ',' + c.type + ',' + c.wall + ',' +
+               c.frameX + ',' + c.frameY + ',' +
+               c.wire + ',' + (c.actuator ? 1 : 0) + ',' +
+               c.slope + ',' + (c.halfBrick ? 1 : 0) + ',' +
+               c.paint + ',' + c.wallPaint;
+    if (c.hasTile && c.type === 0) line += ',1';
+    out.push(line);
   }
   return out.join('\n') + (out.length ? '\n' : '');
 }
@@ -664,7 +686,7 @@ function calcStats(cells) {
   const byType = new Map(), byWall = new Map();
   let tiles = 0, walls = 0, wires = 0, slopes = 0, halfs = 0, acts = 0, painted = 0;
   for (const c of cells.values()) {
-    if (c.type) { tiles++; byType.set(c.type, (byType.get(c.type) || 0) + 1); }
+    if (c.hasTile) { tiles++; byType.set(c.type, (byType.get(c.type) || 0) + 1); }
     if (c.wall) { walls++; byWall.set(c.wall, (byWall.get(c.wall) || 0) + 1); }
     if (c.wire & 15) wires++;
     if (c.slope) slopes++;
@@ -714,13 +736,14 @@ function collectMappingHits(cells, mappings) {
   }
   if (fromTo.size === 0) return { hits, count: 0 };
   for (const [k, c] of cells) {
-    if (fromTo.has(c.type)) hits.add(k);
+    if (c.hasTile && fromTo.has(c.type)) hits.add(k);
   }
   return { hits, count: hits.size };
 }
 
 /**
- * 一键替换：找出所有 type === from 的格子（不改数据，只返回 key 列表）。
+ * 一键替换：找出所有“有方块且 type === from”的格子（不改数据，只返回 key 列表）。
+ * from 可以是 0（泥土）——靠 hasTile 区分“泥土”与“没有方块”。
  * 只匹配方块类型；wall / frame / slope / wire / paint 一律不动。
  * selection 非空时只返回矩形选区内的格子（选区需已归一化为 x0<=x1, y0<=y1）。
  */
@@ -728,7 +751,7 @@ function collectReplaceHits(cells, from, to, selection) {
   const out = [];
   if (!Number.isFinite(from) || !Number.isFinite(to) || from === to) return out;
   for (const [k, c] of cells) {
-    if (c.type !== from) continue;
+    if (!c.hasTile || c.type !== from) continue;
     if (selection) {
       const i = k.indexOf(',');
       const x = +k.slice(0, i), y = +k.slice(i + 1);
@@ -747,6 +770,7 @@ function applyReplaceInPlace(cells, from, to, selection) {
     if (!c) continue;
     const nc = cloneCell(c);
     nc.type = to;
+    nc.hasTile = 1;          // 目标 0 = 泥土，所以替换之后这一格一定“有方块”
     cells.set(k, nc);
   }
   return keys.length;
@@ -842,6 +866,7 @@ const PALETTE_LEGACY = [
 
 /** 方块配色（纯色占位，非真实贴图） */
 const TILE_HEX = {
+  0:'#7a5a42',                                                        // 泥土（TileID 0）
   1:'#6f7480', 2:'#3f7a34', 3:'#58a04a', 4:'#d9a441', 5:'#4a6b32',
   6:'#8a7b6b', 7:'#9c5a34', 8:'#c9a227', 9:'#b9c0c8',
   14:'#7a5a3a', 15:'#7a5a3a', 16:'#5c6672', 17:'#6b5b4b', 18:'#8a6a42',
@@ -910,11 +935,12 @@ function paintHex(p) { return (PAINTS[p] && PAINTS[p][1]) || '#ffffff'; }
 
 /** 名称表条目（没有就返回 null） */
 function tileEntry(id) { return TILE_BY_ID.get(id | 0) || null; }
-/** 显示名：中文名优先，没有中文名时用英文名，都没有才退回 ID */
+/** 显示名：中文名优先，没有中文名时用英文名，都没有才退回 ID。
+ *  注意 0 是**泥土**（TileID 0），不是“没有方块”——所以在名称表里查得到就照常返回名字。 */
 function tileName(id) {
-  if (!id) return '无';
-  const t = TILE_BY_ID.get(id);
-  return t ? t.name : 'ID ' + id;
+  if (id === null || id === undefined || id === '') return '无';
+  const t = TILE_BY_ID.get(id | 0);
+  return t ? t.name : 'ID ' + (id | 0);
 }
 /** 英文名（用于 tooltip 副标题 / 搜索提示） */
 function tileNameEn(id) {
@@ -957,7 +983,7 @@ const S = {
   layers: { tile:true, wall:true, wire:true, act:true, paint:true, grid:true, frame:false, ruler:true },
   tool: 'brush',
   size: 1,
-  brush: { type:1, wall:0, frameX:-1, frameY:-1, wire:0, actuator:0, slope:0, halfBrick:0, paint:0, wallPaint:0 },
+  brush: { type:1, wall:0, frameX:-1, frameY:-1, wire:0, actuator:0, slope:0, halfBrick:0, paint:0, wallPaint:0, hasTile:1 },
   selection: null,
   preview: null,          // 映射预览命中的 key 集合
   mappings: [],
@@ -1106,7 +1132,8 @@ function setBlueprint(parsed, name, keepName) {
   $('fileMeta').textContent = parsed.cells.size ? (parsed.width + '×' + parsed.height) : '';
   if (parsed.cells.size) {
     setStatus('已载入 ' + S.file.name + '：' + parsed.width + '×' + parsed.height +
-              '，' + parsed.cells.size + ' 格', 'ok');
+              '，' + parsed.cells.size + ' 格' +
+              (parsed.dirt ? ('（泥土 ' + parsed.dirt + ' 格）') : ''), 'ok');
   } else {
     setStatus('已载入 ' + S.file.name + '：没有有效格子', 'warn');
   }
@@ -1365,8 +1392,8 @@ function render() {
         ctx.fillRect(X0, Y0, W, H);
       }
 
-      // 方块
-      if (L.tile && c.type) {
+      // 方块（hasTile=1 才算有方块；type 0 = 泥土）
+      if (L.tile && c.hasTile) {
         const base = tileHex(c.type);
         tilePath(ctx, X0, Y0, W, H, c.slope, c.halfBrick);
         ctx.fillStyle = base;
@@ -1586,7 +1613,7 @@ function refreshHud() {
     let desc = '空';
     if (c) {
       const parts = [];
-      if (c.type) parts.push(tileName(c.type) + '(' + c.type + ')');
+      if (c.hasTile) parts.push(tileName(c.type) + '(' + c.type + ')');
       if (c.wall) parts.push('墙 ' + wallName(c.wall) + '(' + c.wall + ')');
       if (c.slope) parts.push('斜坡' + c.slope);
       if (c.halfBrick) parts.push('半砖');
@@ -1679,7 +1706,8 @@ function syncInputsFromBrush(skip) {
   const b = S.brush;
   if (skip !== 'type') $('fType').value = b.type;
   if (skip !== 'wall') $('fWall').value = b.wall;
-  $('fTypeName').textContent = tileName(b.type);
+  $('fHasTile').checked = !!b.hasTile;
+  $('fTypeName').textContent = b.hasTile ? tileName(b.type) : '（无方块）';
   $('fWallName').textContent = wallName(b.wall);
   $('fHalf').checked = !!b.halfBrick;
   $('fAct').checked = !!b.actuator;
@@ -1689,7 +1717,7 @@ function syncInputsFromBrush(skip) {
   document.querySelectorAll('#slopeBtns .sb').forEach(el => {
     el.classList.toggle('on', +el.dataset.slope === b.slope);
   });
-  $('brushTag').textContent = 'ID ' + b.type + ' ' + tileName(b.type);
+  $('brushTag').textContent = 'ID ' + b.type + ' ' + (b.hasTile ? tileName(b.type) : '（无方块）');
   setBrushStatus();
 }
 function readInputsToBrush(src) {
@@ -1708,6 +1736,7 @@ function readInputsToBrush(src) {
   }
   b.halfBrick = $('fHalf').checked ? 1 : 0;
   b.actuator = $('fAct').checked ? 1 : 0;
+  b.hasTile = $('fHasTile').checked ? 1 : 0;
   b.wire = 0;
   for (let i = 0; i < 4; i++) if ($('w' + i).checked) b.wire |= (1 << i);
   b.paint = +$('fPaint').value || 0;
@@ -1766,12 +1795,12 @@ function refreshMapRows() {
     html += '<div class="mapRow">' +
       '<div class="mcell">' +
         '<input type="number" min="0" max="65535" value="' + m.from + '" data-i="' + i + '" data-side="from">' +
-        '<div class="mnm' + (m.from ? '' : ' none') + '" data-name="from">' + escHtml(m.from ? tileName(m.from) : '—') + '</div>' +
+        '<div class="mnm' + (m.from ? '' : ' none') + '" data-name="from">' + escHtml(m.from === null || m.from === undefined ? '—' : tileName(m.from)) + '</div>' +
       '</div>' +
       '<span class="arrow">→</span>' +
       '<div class="mcell">' +
         '<input type="number" min="0" max="65535" value="' + m.to + '" data-i="' + i + '" data-side="to">' +
-        '<div class="mnm' + (m.to ? '' : ' none') + '" data-name="to">' + escHtml(m.to ? tileName(m.to) : '—') + '</div>' +
+        '<div class="mnm' + (m.to ? '' : ' none') + '" data-name="to">' + escHtml(m.to === null || m.to === undefined ? '—' : tileName(m.to)) + '</div>' +
       '</div>' +
       '<button class="del" data-i="' + i + '" title="删除">×</button>' +
       '</div>';
@@ -1810,6 +1839,7 @@ function doMappingApply() {
     txRecord(k);
     const nc = cloneCell(c);
     nc.type = fromTo.get(c.type);
+    nc.hasTile = 1;                 // 源格本来就有方块；目标 0 = 泥土
     S.cells.set(k, nc);
     count++;
   }
@@ -1945,6 +1975,7 @@ function doReplace() {
     txRecord(k);
     const nc = cloneCell(c);
     nc.type = to;                   // 只动 type，其余字段原样保留
+    nc.hasTile = 1;                 // 源格本来就有方块；目标 0 = 泥土
     S.cells.set(k, nc);
   }
   txCommit();
@@ -1992,10 +2023,10 @@ cv.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
   if (p.x < PAD || p.y < PAD) return;
 
-  // 取源模式：点哪格就把那格的方块类型设为源
+    // 取源模式：点哪格就把那格的方块类型设为源
   if (S.rep.pick) {
     const cell = S.cells.get(c.x + ',' + c.y);
-    if (cell && cell.type) {
+    if (cell && cell.hasTile) {
       setReplaceSrc(cell.type, true);
       setPickSource(false);
       toast('源方块取自 (' + c.x + ',' + c.y + ')：' + tileLabel(cell.type), 'ok');
@@ -2044,7 +2075,7 @@ function scheduleStats() {
 function cellTipParts(c) {
   const cell = S.cells.get(c.x + ',' + c.y);
   const head = '(' + c.x + ',' + c.y + ') ' +
-               (cell && cell.type ? (tileName(cell.type) + '(' + cell.type + ')') : '空');
+               (cell && cell.hasTile ? (tileName(cell.type) + '(' + cell.type + ')') : '空');
   if (!cell) return { head: head, sub: '这一格没有方块或墙' };
   const sub = [];
   if (cell.wall) sub.push('墙 ' + wallName(cell.wall) + '(' + cell.wall + ')');
@@ -2226,7 +2257,7 @@ document.querySelectorAll('#slopeBtns .sb').forEach(el => {
     syncInputsFromBrush();
   });
 });
-['fType', 'fWall', 'fHalf', 'fAct', 'w0', 'w1', 'w2', 'w3', 'fPaint', 'fWPaint'].forEach(id => {
+['fType', 'fWall', 'fHalf', 'fAct', 'fHasTile', 'w0', 'w1', 'w2', 'w3', 'fPaint', 'fWPaint'].forEach(id => {
   const h = () => { readInputsToBrush(id); refreshPalette(); };
   $(id).addEventListener('input', h);
   $(id).addEventListener('change', h);
@@ -2264,7 +2295,8 @@ $('palList').addEventListener('click', e => {
   const item = e.target.closest('.palItem');
   if (!item) return;
   const id = +item.dataset.id;
-  if (S.palTab === 'tile') S.brush.type = id; else S.brush.wall = id;
+  // 从调色板选方块 = 这一笔要放方块（hasTile=1）；泥土(0) 也因此和“没有方块”区分开
+  if (S.palTab === 'tile') { S.brush.type = id; S.brush.hasTile = 1; } else S.brush.wall = id;
   syncInputsFromBrush();
   refreshPalette();
 });
@@ -2311,7 +2343,7 @@ $('mapRows').addEventListener('input', e => {
   const nm = cell && cell.querySelector('.mnm');
   if (nm) {
     const val = Number.isFinite(v) ? v : 0;
-    nm.textContent = val ? tileName(val) : '—';
+    nm.textContent = tileName(val);
     nm.classList.toggle('none', !val);
   }
 });
