@@ -54,6 +54,7 @@ code are hard to miss. Bug reports and ideas are welcome as Issues; please be ki
 
 ## Installation
 
+> **Direct download**: [Installer exe (64.3 MB)](https://github.com/whksm/terraria-projection/releases/download/v1.3.0/TerrariaProjection_Setup_v1.3.0.exe) | [zip (1.1 MB)](https://github.com/whksm/terraria-projection/releases/download/v1.3.0/TerrariaProjection_v1.3.0.zip)
 > ⚠️ **The detailed install guides are Chinese-only.** `安装前必读.txt` (a one-page read-me-first) and
 > `使用说明.md` (the full manual, installed into the game folder as `投影MOD_使用说明.md`) ship inside the release
 > and are written in Chinese; there is no English translation yet. The sections below cover the whole procedure in
@@ -74,7 +75,7 @@ installing, see the FAQ in [release/使用说明.md](release/使用说明.md) (C
 ### Option A: single-file exe (recommended, no .NET install needed)
 
 1. Close Terraria if it is running;
-2. Download **`TerrariaProjection_Setup_v1.3.0.exe`** from Releases (about 64 MB — it carries the .NET runtime with
+2. Download **[TerrariaProjection_Setup_v1.3.0.exe](https://github.com/whksm/terraria-projection/releases/download/v1.3.0/TerrariaProjection_Setup_v1.3.0.exe)** from Releases (about 64 MB — it carries the .NET runtime with
    it, hence the size), **double-click it**, and confirm the UAC prompt with **Yes** (if no prompt appears,
    right-click → **Run as administrator**);
 3. It will: locate the game folder (Steam registry, `libraryfolders.vdf`, common drive letters; if that fails it
@@ -110,7 +111,7 @@ TerrariaProjection_Setup.exe --silent --shortcut-dir "D:\tmp\lnk" --shortcut-nam
 ### Option B: zip + 安装.bat (fallback, if the exe won't launch)
 
 1. Close Terraria if it is running;
-2. Download **`TerrariaProjection_v1.3.0.zip`** and **extract it fully** to any folder (⚠️ don't double-click files
+2. Download **[TerrariaProjection_v1.3.0.zip](https://github.com/whksm/terraria-projection/releases/download/v1.3.0/TerrariaProjection_v1.3.0.zip)** and **extract it fully** to any folder (⚠️ don't double-click files
    from inside the zip preview window — that won't install anything);
 3. In the extracted folder, **right-click `安装.bat` → Run as administrator** (`安装.bat` is a batch file and **does
    not raise UAC by itself** — you have to elevate it; a plain double-click may just flash and close);

@@ -46,6 +46,8 @@ Schematica）的建造辅助：把蓝图以幽灵块形式投影到世界里，�
 [release/使用说明.md](release/使用说明.md)（装好后游戏目录里叫 `投影MOD_使用说明.md`）。
 本节与这两份说的是同一件事，不会出现两套说法。
 
+> **直接下载**：[安装器 exe（64.3 MB）](https://github.com/whksm/terraria-projection/releases/download/v1.3.0/TerrariaProjection_Setup_v1.3.0.exe) ｜ [zip 包（1.1 MB）](https://github.com/whksm/terraria-projection/releases/download/v1.3.0/TerrariaProjection_v1.3.0.zip)
+
 ### 三步装好
 
 1. **退出泰拉瑞亚**（Steam 里也不要让它显示「正在运行」）；
@@ -59,7 +61,7 @@ Schematica）的建造辅助：把蓝图以幽灵块形式投影到世界里，�
 ### 方式一：单文件 exe（推荐，无需装 .NET）
 
 1. 关掉正在运行的泰拉瑞亚；
-2. 下载 Releases 里的 **`TerrariaProjection_Setup_v1.3.0.exe`**（约 64 MB，把 .NET 运行时一起打包了，所以体积偏大），
+2. 下载 **[TerrariaProjection_Setup_v1.3.0.exe](https://github.com/whksm/terraria-projection/releases/download/v1.3.0/TerrariaProjection_Setup_v1.3.0.exe)**（约 64 MB，把 .NET 运行时一起打包了，所以体积偏大），
    **双击运行**，在 UAC 提示框点「**是**」（没有弹窗就右键 → **以管理员身份运行**）；
 3. 它会自动：找游戏目录（Steam 注册表 / `libraryfolders.vdf` / 常见盘符，找不到就弹目录选择框，点【浏览…】手动选）→
    按 exe 版本备份原版（`Terraria_backup_<版本>_vanilla.exe`）→ 给入口打补丁 →
@@ -91,7 +93,7 @@ TerrariaProjection_Setup.exe --silent --shortcut-dir "D:\tmp\lnk" --shortcut-nam
 ### 方式二：zip + 安装.bat（回退方案，exe 打不开时用）
 
 1. 关掉正在运行的泰拉瑞亚；
-2. 下载 Releases 里的 **`TerrariaProjection_v1.3.0.zip`**，**先完整解压**到任意文件夹
+2. 下载 **[TerrariaProjection_v1.3.0.zip](https://github.com/whksm/terraria-projection/releases/download/v1.3.0/TerrariaProjection_v1.3.0.zip)**，**先完整解压**到任意文件夹
    （⚠️ 不要在压缩包预览窗口里直接双击里面的文件，那样装不上）；
 3. 进解压后的文件夹，**右键 `安装.bat` → 以管理员身份运行**
    （`安装.bat` 是批处理，**不会自己弹 UAC**，必须右键提权；直接双击可能一闪而过）；

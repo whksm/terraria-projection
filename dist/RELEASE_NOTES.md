@@ -11,8 +11,8 @@
 
 | 下载 | 大小 | 说明 |
 |---|---|---|
-| **`TerrariaProjection_Setup_v1.3.0.exe`** | 64.3 MB | **推荐**。自带 .NET 运行时，不用另装任何东西 |
-| TerrariaProjection_v1.3.0.zip | 1.1 MB | 备用（exe 打不开时用）。解压后**右键 `安装.bat` → 以管理员身份运行** |
+| **[TerrariaProjection_Setup_v1.3.0.exe](https://github.com/whksm/terraria-projection/releases/download/v1.3.0/TerrariaProjection_Setup_v1.3.0.exe)** | 64.3 MB | **推荐**。自带 .NET 运行时，不用另装任何东西 |
+| [TerrariaProjection_v1.3.0.zip](https://github.com/whksm/terraria-projection/releases/download/v1.3.0/TerrariaProjection_v1.3.0.zip) | 1.1 MB | 备用（exe 打不开时用）。解压后**右键 `安装.bat` → 以管理员身份运行** |
 
 **装不上 / 双击没反应 / 杀软报毒 / 装完进游戏没变化** → 直接看下面 **[常见问题](#常见问题按你遇到的样子写的)**，
 或者打开包里的 **`安装前必读.txt`**（纯文本，记事本直接能开，一页纸）。
