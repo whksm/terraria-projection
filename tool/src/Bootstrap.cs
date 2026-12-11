@@ -30,8 +30,8 @@ namespace ProjectionMod
                 Log("runtime: " + Environment.Version);
                 HandleCommandLine();
                 // #11：保证 ProjectionMod.json 存在（存在就一个字都不动）。
-                // 这里只碰文件系统，和 HandleCommandLine 一样不碰 Terraria/ReLogic 类型。
-                NetGate.EnsureConfigFile();
+                // 只走 MultiplayerConfig（它不引用任何 Terraria/ReLogic 类型），和 HandleCommandLine 同一个道理。
+                EnsureMultiplayerConfig();
                 Thread t = new Thread(PatchWhenReady);
                 t.IsBackground = true;
                 t.Start();
@@ -79,8 +79,27 @@ namespace ProjectionMod
         }
 
         /// <summary>
-        /// 看门狗：主线程超过 5 秒没 Tick 就在日志里报 STALL。
-        /// 不能抓托管栈，但能留下“卡死发生 + 时间点”的证据，便于下次定位。
+        /// #11：启动时保证游戏目录里有 `ProjectionMod.json`（联机打印开关的配置文件）。
+        /// **已经存在就一个字都不动** —— 玩家的值永远优先；文件坏掉也不影响启动（Load 会当 false）。
+        /// 和 HandleCommandLine 一样，这里只碰文件系统，不碰任何 Terraria/ReLogic 类型。
+        /// </summary>
+        private static void EnsureMultiplayerConfig()
+        {
+            try
+            {
+                string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                    MultiplayerConfig.FileName);
+                if (MultiplayerConfig.EnsureExists(path))
+                    Log("联机打印: 已写出默认配置 " + path + "（" + MultiplayerConfig.KeyAllow + "=false）");
+            }
+            catch (Exception e)
+            {
+                TryLog("联机打印: 配置初始化失败（忽略）: " + e.Message);
+            }
+        }
+
+        /// <summary>
+        /// 看门狗：主线程超过 5 秒没 Tick 就在日志里报 STALL。        /// 不能抓托管栈，但能留下“卡死发生 + 时间点”的证据，便于下次定位。
         /// </summary>
         private static void Watchdog()
         {

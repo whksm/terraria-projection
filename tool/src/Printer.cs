@@ -1693,25 +1693,10 @@ namespace ProjectionMod
         private static DateTime _cfgCheckedAt = DateTime.MinValue;
         private static bool _cfgLoaded;
         private static string _lastSig = "\u0000";    // 用不可能出现的初始值，保证第一次一定触发日志
-        private static bool _configFileNote;
 
         public static string ConfigPath
         {
             get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ConfigFileName); }
-        }
-
-        /// <summary>启动时调用一次：保证 ProjectionMod.json 存在（存在就一个字都不动）。</summary>
-        public static void EnsureConfigFile()
-        {
-            try
-            {
-                if (MultiplayerConfig.EnsureExists(ConfigPath) && !_configFileNote)
-                {
-                    _configFileNote = true;
-                    Bootstrap.Log("联机打印: 已写出默认配置 " + ConfigPath + "（allowMultiplayerPrint=false）");
-                }
-            }
-            catch { /* 只读目录之类：功能就是不启用，不报错 */ }
         }
 
         /// <summary>
