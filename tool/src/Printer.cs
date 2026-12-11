@@ -80,9 +80,10 @@ namespace ProjectionMod
         /// <summary>HUD 状态行：`打印机: xxx` / `打印范围: ...` / 框选提示（长度 0-3）。</summary>
         public static string[] StatusLines()
         {
-            string pickTag = Selector.PickingRange
+            // 缓存键：状态版本 + 框选进行到哪一步 + 材料清单 HUD 开没开（NumPad2 会影响是否显示状态行）
+            string pickTag = (Renderer.HudEnabled ? "1" : "0") + "|" + (Selector.PickingRange
                 ? (Selector.HasRangeA ? "A" + Selector.rax + "," + Selector.ray : "A")
-                : "";
+                : "");
             if (_statusCache != null && _statusCacheVersion == _statusVersion && _statusPickTag == pickTag)
                 return _statusCache;
 
