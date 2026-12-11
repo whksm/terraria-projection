@@ -800,8 +800,12 @@ namespace ProjectionMod
         /// <summary>在 Main.DrawInterface 的 Prefix 中调用：世界之上、所有 UI 之下。</summary>
         public static void Draw()
         {
-            if (!Enabled || Current == null) return;
             if (Main.gameMenu) return;
+
+            // 打印范围框：属于“打印机在哪儿干活”的提示，不受投影开关/有没有蓝图影响
+            DrawPrintRange();
+
+            if (!Enabled || Current == null) return;
             Player p = Main.LocalPlayer;
             if (p == null) return;
             SpriteBatch sb = Main.spriteBatch;
@@ -1004,12 +1008,92 @@ namespace ProjectionMod
             }
         }
 
+        /// <summary>
+        /// 打印范围框（#8）：设定后一直画一圈橙色边，框选时再画 A 点与到光标的预览框。
+        /// 只画线、不覆盖方块贴图，纯客户端渲染。
+        /// </summary>
+        private static void DrawPrintRange()
+        {
+            try
+            {
+                if (Main.gameMenu || Main.tile == null) return;
+                PrintRange r = Printer.Range;
+                bool picking = Selector.PickingRange;
+                if ((r == null || !r.Has) && !picking) return;
+
+                SpriteBatch sb = Main.spriteBatch;
+                if (sb == null || sb.GraphicsDevice == null) return;
+                Texture2D px = Pixel(sb);
+
+                sb.Begin(SpriteSortMode.Deferred, BlendState.Additive, SamplerState.PointClamp,
+                    DepthStencilState.None, RasterizerState.CullNone, null,
+                    Main.GameViewMatrix.TransformationMatrix);
+
+                if (r != null && r.Has)
+                    DrawRangeRect(sb, px, r.X0, r.Y0, r.X1, r.Y1, new Color(255, 190, 60), 1f);
+
+                if (picking && Selector.HasRangeA)
+                {
+                    DrawPoint(sb, px, Selector.rax, Selector.ray, new Color(255, 225, 90));
+                    int tx, ty;
+                    WorldUtil.MouseTile(out tx, out ty);
+                    if (WorldUtil.InWorld(tx, ty))
+                    {
+                        DrawRangeRect(sb, px,
+                            Math.Min(Selector.rax, tx), Math.Min(Selector.ray, ty),
+                            Math.Max(Selector.rax, tx), Math.Max(Selector.ray, ty),
+                            new Color(255, 140, 40), 0.55f);
+                    }
+                }
+
+                sb.End();
+            }
+            catch { /* 范围框画失败静默，不影响游戏 */ }
+        }
+
+        /// <summary>画一个“世界矩形”的边（含外侧光晕）。strength 用来把预览框调暗。</summary>
+        private static void DrawRangeRect(SpriteBatch sb, Texture2D px,
+            int x0, int y0, int x1, int y1, Color c, float strength)
+        {
+            int dx = x0 * 16 - (int)Main.screenPosition.X;
+            int dy = y0 * 16 - (int)Main.screenPosition.Y;
+            int w = (x1 - x0 + 1) * 16;
+            int h = (y1 - y0 + 1) * 16;
+            if (w <= 0 || h <= 0) return;
+
+            Color core = new Color(c.R, c.G, c.B, (byte)255) * strength;
+            Color glow = c * (0.22f * strength);
+
+            sb.Draw(px, new Rectangle(dx - 4, dy - 4, w + 8, 4), glow);
+            sb.Draw(px, new Rectangle(dx - 4, dy + h, w + 8, 4), glow);
+            sb.Draw(px, new Rectangle(dx - 4, dy, 4, h), glow);
+            sb.Draw(px, new Rectangle(dx + w, dy, 4, h), glow);
+
+            sb.Draw(px, new Rectangle(dx, dy, w, 2), core);
+            sb.Draw(px, new Rectangle(dx, dy + h - 2, w, 2), core);
+            sb.Draw(px, new Rectangle(dx, dy, 2, h), core);
+            sb.Draw(px, new Rectangle(dx + w - 2, dy, 2, h), core);
+
+            // 四个角上的短刻度：范围很大时四条边可能都在屏幕外，角标能帮玩家找回范围
+            Color tick = core * 0.85f;
+            int len = 10;
+            sb.Draw(px, new Rectangle(dx, dy, len, 3), tick);
+            sb.Draw(px, new Rectangle(dx, dy, 3, len), tick);
+            sb.Draw(px, new Rectangle(dx + w - len, dy, len, 3), tick);
+            sb.Draw(px, new Rectangle(dx + w - 3, dy, 3, len), tick);
+            sb.Draw(px, new Rectangle(dx, dy + h - 3, len, 3), tick);
+            sb.Draw(px, new Rectangle(dx, dy + h - len, 3, len), tick);
+            sb.Draw(px, new Rectangle(dx + w - len, dy + h - 3, len, 3), tick);
+            sb.Draw(px, new Rectangle(dx + w - 3, dy + h - len, 3, len), tick);
+        }
+
         /// <summary>材料清单 HUD（DrawInterface 的 postfix 调用，画在游戏 UI 之上）。</summary>
         public static void DrawHudOverlay()
         {
             if (Main.gameMenu) return;
-            // 材料清单受 HUD 开关控制；提示与蓝图列表不受影响
+            // 材料清单受 HUD 开关控制；打印机状态 / 提示 / 分层 / 蓝图列表不受影响
             if (!HudEnabled && !BpPicker.Open && Layer == LayerKind.All &&
+                !Printer.HasStatus &&
                 !(Hint != null && DateTime.UtcNow < _hintUntil) && Selector.Info.Length == 0)
                 return;
             try
@@ -1263,12 +1347,14 @@ namespace ProjectionMod
                     DepthStencilState.None, RasterizerState.CullNone, null, Matrix.Identity);
 
                 // 先算行数，画半透明底板（避免和游戏左上角的物品名文字糊在一起）
+                string[] printerLines = Printer.StatusLines();
                 int lines = 0;
                 if (HudEnabled) lines += 1 + _matLines.Count;
                 if (Selector.Info.Length > 0) lines++;
                 bool showHint = Hint != null && DateTime.UtcNow < _hintUntil;
                 if (showHint) lines++;
                 if (Layer != LayerKind.All) lines++;
+                lines += printerLines.Length;
                 if (BpPicker.Open) lines += 2 + BpPicker.Render().Length;
 
                 int y = Math.Max(100, Main.screenHeight - (lines * 22 + 40));   // 左下角，避开快捷栏与小地图
@@ -1282,6 +1368,27 @@ namespace ProjectionMod
                 if (Layer != LayerKind.All)
                 {
                     Utils.DrawBorderString(sb, LayerText, new Vector2(16, y), Color.Cyan, 1f, 0f, 0f, -1);
+                    y += 22;
+                }
+
+                // 打印机状态 / 打印范围（#8）：这三个/两个状态一眼能看出打印机在干什么
+                for (int i = 0; i < printerLines.Length; i++)
+                {
+                    string s = printerLines[i];
+                    Color c;
+                    if (s.StartsWith("打印机:"))
+                    {
+                        switch (Printer.Mode)
+                        {
+                            case PrinterMode.Running: c = Color.LightGreen; break;
+                            case PrinterMode.Paused: c = Color.Yellow; break;
+                            case PrinterMode.Armed: c = Color.Cyan; break;
+                            default: c = new Color(170, 170, 170); break;
+                        }
+                    }
+                    else if (s.StartsWith("打印范围:")) c = new Color(150, 210, 255);
+                    else c = new Color(255, 200, 120);
+                    Utils.DrawBorderString(sb, s, new Vector2(16, y), c, 1f, 0f, 0f, -1);
                     y += 22;
                 }
 

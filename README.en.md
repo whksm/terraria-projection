@@ -42,6 +42,10 @@ code are hard to miss. Bug reports and ideas are welcome as Issues; please be ki
 - **Printer** (optional, single-player only) — fills in blocks, background walls and **objects/furniture** (torches,
   doors, chests, pressure plates, timers, teleporters… facing and style included), plus wires and actuators;
   consumes real materials
+- **Print range / pause / resume** — `NumPad8` + two right-clicks with the wooden sword set a world-space rectangle
+  the printer is confined to (AND-ed with the `L` layer filter); `NumPad7` cycles off → armed → running ⇄ paused
+  without losing progress; blueprint, anchor and range are restored on the next session
+  (the printer itself stays **off** — safe default) from `ProjectionMod.printer.json`
 
 ## Requirements
 
@@ -185,13 +189,34 @@ damage the game.
 | `NumPad4` | cycle build mode: off → standard → strict |
 | `NumPad5` | save the current area as a blueprint |
 | `NumPad6` | switch blueprint |
-| `NumPad7` | toggle printer (single-player; blocks → walls → objects/furniture → wires → actuators) |
+| `NumPad7` | printer state cycle: **off → armed → running ⇄ paused** (single-player; blocks → walls → objects/furniture → wires → actuators) |
+| `Ctrl + NumPad7` | turn the printer off right away (blueprint / anchor / print range / resume record are kept) |
+| `NumPad8` | print range: press once, then right-click two corners with the wooden sword; press again to clear (whole map); press while picking to cancel |
+| `Ctrl + NumPad8` | reset printer settings (off + clear range + delete the resume record `ProjectionMod.printer.json`) |
 | `NumPad9` | blueprint list: ↑↓ select · PgUp/PgDn page · `R` rename · `Delete` delete · `/` search |
 | `L` | cycle layer filter (9 modes: Y↓/Y↑/X→/X← × single layer/range) |
 | `PgUp` / `PgDn` | layer ±1 (`Shift` sets the range thickness) |
 | `Ctrl + arrow keys` | move blueprint (`Shift` = 8 blocks per step) |
 
 Full details in [release/使用说明.md](release/使用说明.md) (Chinese); design notes in [DESIGN.md](DESIGN.md) (Chinese).
+
+### Printer states, print range, resume (hotkey notes)
+
+- **States (`NumPad7`)** — `off → armed → running ⇄ paused`. A two-state on/off switch cannot pause: "on" would
+  mean both *start* and *continue*, so one keypress would instantly spend materials again. The extra `armed` state
+  also guards against misclicks — the first press only arms it, the second one actually places blocks.
+  The bottom-left HUD always shows `打印机: 关 / 待启动 / 运行中 / 已暂停`; `Ctrl+NumPad7` turns it off from any state.
+- **Print range (`NumPad8`)** — press once, then right-click two corners with the wooden sword (same gesture as
+  box capture, the only difference being whether `NumPad8` was pressed first). The HUD shows
+  `打印范围: (x1,y1)-(x2,y2) 共 N 格` and an orange rectangle is drawn in the world. Press `NumPad8` again to clear
+  (press while picking to cancel). Blocks, walls, objects/furniture, wires and actuators — plus the closing
+  shape/frame repair pass — are all confined to that rectangle, AND-ed with the `L` layer filter.
+  The range is in world coordinates, so `Ctrl`+arrows do not drag it along.
+- **Resume** — blueprint path, anchor, print range and "was printing" live in `ProjectionMod.printer.json` in the game
+  folder and are restored on the next session, but the printer is deliberately left **off** (press `NumPad7` twice to
+  continue). The world name is stored too, so entering a different world does not reuse stale coordinates.
+  Clear it with `Ctrl+NumPad8` or `Terraria.exe --printer-reset`; a corrupt, truncated or type-mangled file is simply
+  ignored (falls back to `ProjectionMod.bp`) instead of crashing.
 
 ## Blueprint editor
 
@@ -292,6 +317,9 @@ old DLL and replaces it in the game folder.
 
 - Backups are per version: after a game update you **must re-run the installer** to get a backup for the new build
 - The printer is disabled in multiplayer by default (it would look like cheating)
+- Print range, pause state and the resume record are stored in `ProjectionMod.printer.json` in the game folder;
+  it is world-name aware (no cross-world leakage) and a damaged file only falls back to the default blueprint.
+  `Ctrl+NumPad8` or `Terraria.exe --printer-reset` deletes it
 - Blueprints don't store chest contents or sign text
 - Multi-tile furniture and torches aren't auto-printed without support (that would create invalid tiles)
 - The single-file installer is about 64 MB, mostly the **self-contained .NET 8 runtime** (which is what saves you from

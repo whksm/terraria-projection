@@ -31,6 +31,8 @@ Schematica）的建造辅助：把蓝图以幽灵块形式投影到世界里，�
 - **材料清单 HUD**：实时显示还差哪些材料（按 `createTile` 认料：**法杖类**如蜂巢魔棒也算，不再误报缺料）
 - **投影吸附**：点投影附近，方块自动落到最近缺失格（手长内）
 - **打印机**（可选，单机专用）：自动补方块、补背景墙、放**物件/家具**（火把、门、箱子、压力板、计时器、传送机…连朝向与款式）、补电线和促动器，消耗真实材料
+- **打印选区 / 暂停 / 断点续打**：`NumPad8` 用木剑框一个世界矩形，打印机只在这个范围内干活（与 `L` 分层是「与」关系）；
+  `NumPad7` 是 关 → 待启动 → 运行中 ⇄ 已暂停 的三态，暂停不丢进度；退出游戏再进来蓝图/锚点/范围自动恢复（打印机仍停在「关」，安全默认）
 
 ## 环境要求
 
@@ -161,7 +163,10 @@ Steam 更新过游戏、而 mod 还在旧版本上打的补丁，就属于这种
 | `NumPad4` | 建造模式循环：关 → 标准 → 严格 |
 | `NumPad5` | 把当前区域保存为蓝图 |
 | `NumPad6` | 切换蓝图 |
-| `NumPad7` | 打印机 开/关（单机；方块 → 墙 → 物件/家具 → 电线 → 促动器） |
+| `NumPad7` | 打印机 状态循环：**关 → 待启动 → 运行中 ⇄ 已暂停**（单机；方块 → 墙 → 物件/家具 → 电线 → 促动器） |
+| `Ctrl + NumPad7` | 打印机 直接关（蓝图 / 锚点 / 打印范围 / 断点记录都留着） |
+| `NumPad8` | 打印范围：按一次 → 手持木剑右键点两个角；有范围时再按 = 清除（恢复全图）；框选中按 = 取消 |
+| `Ctrl + NumPad8` | 重置打印配置（关 + 清范围 + 删断点续打记录 `ProjectionMod.printer.json`） |
 | `NumPad9` | 蓝图管理列表：↑↓ 选择 · PgUp/PgDn 翻页 · `R` 改名 · `Delete` 删除 · `/` 搜索 |
 | `L` | 分层渲染循环（9 种：Y↓/Y↑/X→/X← × 单层/范围） |
 | `PgUp` / `PgDn` | 层号 ±1（`Shift` 调范围厚度） |
@@ -175,7 +180,7 @@ Steam 更新过游戏、而 mod 还在旧版本上打的补丁，就属于这种
 src/            早期源码
 tool/
   src/          当前完整源码（Harmony 补丁 + 投影/打印/蓝图逻辑）
-  tests/        蓝图格式的前后兼容测试（不需要游戏，见「构建」）
+  tests/        蓝图格式 + 打印范围/断点续打的前后兼容测试（不需要游戏，见「构建」）
   Patcher.exe   给 Terraria.exe 打补丁的注入器
   build.ps1     构建 + 硬校验 + 同步（-Deploy 才部署）
   verify-dll.ps1 部署前硬校验（程序集名 / 依赖版本 / 图标像素）
@@ -225,11 +230,17 @@ tool/xna/Microsoft.Xna.Framework.Graphics.dll
 pwsh -NoProfile -File tool\build.ps1            # 编译 + 硬校验 + 同步 tool\ 与 release\
 pwsh -NoProfile -File tool\build.ps1 -Deploy    # 再备份并部署到游戏目录
 pwsh -NoProfile -File tool\tests\run-format-tests.ps1   # 蓝图 .bp 格式的前后兼容测试（不需要游戏）
+pwsh -NoProfile -File tool\tests\run-printer-tests.ps1  # 打印范围过滤 + 断点续打状态文件测试（不需要游戏）
 ```
 
 蓝图格式的兼容测试只编译 `tool/src/Blueprint.cs`（不依赖 Terraria/XNA），验证
 「4/6/12 列老蓝图读入语义不变、12 列文件逐字节不变」「泥土（TileID 0，第 13 列）能存能读回」
 「新文件被老版本程序读不崩」。共 34 项，任一失败即退出码 1。
+
+打印选区 / 断点续打的测试只编译 `Blueprint.cs` + `PrintRange.cs` + `PrinterSave.cs`（同样不依赖游戏），
+验证「100×100 蓝图 + 中间 10×10 范围 → 候选格 `100/100` 全落在范围内」「范围与分层是“与”关系（40 格）」
+「状态文件正常写入→读回一致；字段缺失 / 类型不对 / 非法 JSON / 截断 / 二进制垃圾 → 降级或当成没有，不抛异常」。
+共 90 项，任一失败即退出码 1。
 
 脚本用 csc 编译 `ProjectionMod.dll`（`/out:...\obj-out\ProjectionMod.dll`），编完立刻用
 `tool\verify-dll.ps1` **硬校验**程序集名（Cecil 读 `AssemblyDefinition.Name.Name` 必须为
@@ -246,6 +257,8 @@ pwsh -NoProfile -File tool\tests\run-format-tests.ps1   # 蓝图 .bp 格式的�
   游戏以后再更新（1.4.6.2+）需要重新对签名，`tool/src/Compat.cs` 的自检会指出缺了哪一项
 - 备份按版本存；更新游戏后**必须重跑一次安装器**才会生成新版本的原版备份
 - 打印机在多人模式下默认禁用（防止被当成作弊）
+- 打印范围 / 暂停状态 / 断点续打记录存在游戏目录 `ProjectionMod.printer.json`：换世界不串档（按世界名判断），
+  状态文件坏了只会退回默认蓝图，不会崩；`Ctrl+NumPad8` 或 `Terraria.exe --printer-reset` 可以清掉它
 - 蓝图目前不保存箱子内容 / 牌子文字
 - 家具 / 火把等多格物块不做无支撑自动打印（避免生成非法 tile）
 - 单文件安装器约 64 MB：体积主要是 **.NET 8 自包含运行时**（换了它就不用用户装 .NET），

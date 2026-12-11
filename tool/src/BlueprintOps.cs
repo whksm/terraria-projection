@@ -51,17 +51,54 @@ namespace ProjectionMod
                     bp.OriginY = Main.spawnTileY - 3;
                 }
 
-                Renderer.Current = bp;
-                Renderer.Calibrate(bp); // 无帧数据的格子从世界采样校准
-                _currentPath = path;
-                Bootstrap.Log("蓝图已加载: " + Path.GetFileName(path) + " | " + bp.Cells.Count +
-                    " 格 | 尺寸 " + bp.Width + "x" + bp.Height +
-                    " | 锚点 " + bp.OriginX + "," + bp.OriginY);
+                Apply(bp, path, "蓝图已加载");
             }
             catch (Exception e)
             {
                 Bootstrap.Log("蓝图加载失败: " + e.Message);
             }
+        }
+
+        /// <summary>
+        /// 按指定锚点加载蓝图（断点续打用：锚点是上次存的，不能自动挪到玩家脚边）。
+        /// 返回 false = 文件不在 / 读不出来 / 是空蓝图，调用方好回退。
+        /// </summary>
+        public static bool LoadFileAt(string path, int ox, int oy)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                {
+                    Bootstrap.Log("蓝图不存在: " + path);
+                    return false;
+                }
+                Blueprint bp = Blueprint.Load(path);
+                if (bp.Cells.Count == 0)
+                {
+                    Bootstrap.Log("蓝图是空的: " + Path.GetFileName(path));
+                    return false;
+                }
+                bp.OriginX = ox;
+                bp.OriginY = oy;
+                Apply(bp, path, "蓝图已按断点锚点加载");
+                return true;
+            }
+            catch (Exception e)
+            {
+                Bootstrap.Log("蓝图加载失败: " + e.Message);
+                return false;
+            }
+        }
+
+        /// <summary>装载 + 校准 + 记路径（LoadFile / LoadFileAt 共用，保证日志口径一致）。</summary>
+        private static void Apply(Blueprint bp, string path, string what)
+        {
+            Renderer.Current = bp;
+            Renderer.Calibrate(bp); // 无帧数据的格子从世界采样校准
+            _currentPath = path;
+            Bootstrap.Log(what + ": " + Path.GetFileName(path) + " | " + bp.Cells.Count +
+                " 格 | 尺寸 " + bp.Width + "x" + bp.Height +
+                " | 锚点 " + bp.OriginX + "," + bp.OriginY);
         }
 
         /// <summary>在游戏目录与 Blueprints 目录的 .bp 之间循环切换（跳过空蓝图）。</summary>

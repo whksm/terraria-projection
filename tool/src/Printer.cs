@@ -1,14 +1,24 @@
 // Printer.cs —— 打印机（自动放置蓝图）
-// NumPad7 开关，默认关闭；多人客户端自动禁用（自动化行为请遵守服务器规则）。
 // 打印顺序：① 简单方块 → ② 背景墙 → ③ 物件（frame-important）→ ④ 电线（四色）→ ⑤ 促动器。
 // 全程消耗真实背包材料：方块=createTile 对应物品、墙=createWall 对应物品、
 // 物件=createTile 对应物品（placeStyle 优先匹配）、电线=「电线」530、促动器=「促动器」849。
-// 受手长（含手持物加成）与分层（L）限制。
+// 受手长（含手持物加成）、分层（L）与打印范围（NumPad8）三把限制。
+//
+// ★ #8 打印选区 / 暂停继续 / 断点续打：
+//   · 状态机（NumPad7 循环）：关 → 待启动 → 运行中 → 已暂停 → 运行中 …；Ctrl+NumPad7 直接关。
+//     多一个「待启动」是为了让“开始”和“继续”都不用一次按键就花材料，也顺手挡住误触。
+//   · 打印范围（NumPad8 + 木剑右键两个角）：只在这个世界矩形内选格；和分层是**与**关系。
+//   · 断点续打：蓝图/锚点/范围/上次是否在打存到游戏目录 ProjectionMod.printer.json，
+//     进世界自动读；**恢复后一律停在「关」**（安全默认），按 NumPad7 才接着打。
+//   详见 PrintRange.cs（范围与状态机）与 PrinterSave.cs（状态文件容错读写）。
+//
+// 多人客户端自动禁用（自动化行为请遵守服务器规则）。
 // 兼容 .NET Framework 4.0（C# 5 语法）。
 
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Text;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -20,7 +30,347 @@ namespace ProjectionMod
 {
     public static class Printer
     {
-        public static bool Enabled;
+        // ================= #8 状态机 / 打印范围 / 断点续打 =================
+
+        /// <summary>打印机状态：关 / 待启动 / 运行中 / 已暂停（NumPad7 循环）。</summary>
+        public static PrinterMode Mode = PrinterMode.Off;
+
+        /// <summary>打印范围（世界坐标）。没有范围 = 全图。</summary>
+        public static readonly PrintRange Range = new PrintRange();
+
+        /// <summary>状态文件：游戏目录 ProjectionMod.printer.json（和日志/蓝图放一起）。</summary>
+        public static string StatePath
+        {
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ProjectionMod.printer.json"); }
+        }
+
+        /// <summary>兼容旧调用：只有「运行中」才真的放方块。</summary>
+        public static bool Enabled { get { return Mode == PrinterMode.Running; } }
+
+        private static string _lastSnapshot = "";
+        private static DateTime _lastFlushCheck = DateTime.MinValue;
+        private static bool _restoreTried;
+
+        // HUD 状态行缓存（每帧拼字符串会白白分配，状态变了才重建）
+        private static string[] _statusCache;
+        private static int _statusVersion;
+        private static int _statusCacheVersion = -1;
+        private static string _statusPickTag;
+
+        /// <summary>
+        /// HUD 是否该显示打印机状态行。
+        /// 默认（材料清单 HUD 开着）**一直显示** `打印机: 关/待启动/运行中/已暂停`，一眼能看出状态；
+        /// 只有玩家用 NumPad2 关掉整个 HUD 时，才只在“打印机在动 / 设了范围 / 正在框选”时显示。
+        /// </summary>
+        public static bool HasStatus
+        {
+            get
+            {
+                return Mode != PrinterMode.Off || Range.Has || Selector.PickingRange || Renderer.HudEnabled;
+            }
+        }
+
+        /// <summary>状态变化时调用：让 HUD 状态行缓存失效。</summary>
+        public static void BumpStatus()
+        {
+            _statusVersion++;
+            _statusCache = null;
+        }
+
+        /// <summary>HUD 状态行：`打印机: xxx` / `打印范围: ...` / 框选提示（长度 0-3）。</summary>
+        public static string[] StatusLines()
+        {
+            string pickTag = Selector.PickingRange
+                ? (Selector.HasRangeA ? "A" + Selector.rax + "," + Selector.ray : "A")
+                : "";
+            if (_statusCache != null && _statusCacheVersion == _statusVersion && _statusPickTag == pickTag)
+                return _statusCache;
+
+            List<string> lines = new List<string>();
+            if (HasStatus) lines.Add(PrinterModeText.Line(Mode));
+            if (Range.Has) lines.Add(Range.Text);
+            if (Selector.PickingRange)
+            {
+                lines.Add(Selector.HasRangeA
+                    ? ("打印范围框选: A(" + Selector.rax + "," + Selector.ray + ") 已标记，右键点对角 B（NumPad8 取消）")
+                    : "打印范围框选: 用木剑右键点两个角（NumPad8 取消）");
+            }
+            _statusCache = lines.ToArray();
+            _statusCacheVersion = _statusVersion;
+            _statusPickTag = pickTag;
+            return _statusCache;
+        }
+
+        /// <summary>NumPad7：关 → 待启动 → 运行中 ⇄ 已暂停。</summary>
+        public static void CycleMode()
+        {
+            switch (Mode)
+            {
+                case PrinterMode.Off: SetMode(PrinterMode.Armed); break;
+                case PrinterMode.Armed: SetMode(PrinterMode.Running); break;
+                case PrinterMode.Running: SetMode(PrinterMode.Paused); break;
+                default: SetMode(PrinterMode.Running); break;
+            }
+        }
+
+        /// <summary>Ctrl+NumPad7：不管在哪个状态都直接关（蓝图/锚点/范围/断点都留着）。</summary>
+        public static void ForceOff()
+        {
+            if (Mode == PrinterMode.Off)
+            {
+                Bootstrap.Log("打印机: 已经是关闭状态");
+                Renderer.SetHint("打印机: 原来是关的（NumPad7 待启动）");
+                return;
+            }
+            SetMode(PrinterMode.Off);
+        }
+
+        private static void SetMode(PrinterMode next)
+        {
+            Mode = next;
+            BumpStatus();
+
+            if (next != PrinterMode.Off && Main.netMode == 1)
+            {
+                Mode = PrinterMode.Off;
+                BumpStatus();
+                Bootstrap.Log("打印机: 多人客户端默认禁用");
+                Renderer.SetHint("打印机在多人模式默认禁用");
+                return;
+            }
+
+            string line = PrinterModeText.Line(next);
+            switch (next)
+            {
+                case PrinterMode.Armed:
+                    Bootstrap.Log("打印机: 待启动（再按一次 NumPad7 开始打印，Ctrl+NumPad7 关闭）");
+                    Renderer.SetHint("打印机: 待启动（再按一次 NumPad7 开始）");
+                    break;
+                case PrinterMode.Running:
+                    Bootstrap.Log("打印机: 继续 / 运行中" + (Range.Has ? "（" + Range.Text + "）" : ""));
+                    Renderer.SetHint("打印机: 运行中" + (Range.Has ? "（限范围内）" : ""));
+                    break;
+                case PrinterMode.Paused:
+                    Bootstrap.Log("打印机: 已暂停（进度保留，NumPad7 继续）");
+                    Renderer.SetHint("打印机: 已暂停（NumPad7 继续）");
+                    break;
+                default:
+                    Bootstrap.Log("打印机: 关闭");
+                    Renderer.SetHint(line);
+                    break;
+            }
+            Flush(true);
+        }
+
+        /// <summary>NumPad8：没范围 → 开始框选；框选中 → 取消；有范围 → 清除（恢复全图）。</summary>
+        public static void ToggleRangePick()
+        {
+            if (Selector.PickingRange)
+            {
+                Selector.CancelRangePick();
+                BumpStatus();
+                Bootstrap.Log("打印机: 取消打印范围框选（范围未变）");
+                Renderer.SetHint("打印范围: 已取消框选");
+                return;
+            }
+            if (Range.Has)
+            {
+                ClearRange();
+                return;
+            }
+            Selector.BeginRangePick();
+            BumpStatus();
+            Bootstrap.Log("打印机: 开始框选打印范围（木剑右键点两个角；NumPad8 取消）");
+            Renderer.SetHint("打印范围：用木剑右键点两个角");
+        }
+
+        /// <summary>两个角选满：范围生效，HUD 显示坐标与格数。</summary>
+        public static void SetRange(int ax, int ay, int bx, int by)
+        {
+            Range.Set(ax, ay, bx, by);
+            BumpStatus();
+            Bootstrap.Log("打印机: " + Range.Text);
+            Renderer.SetHint(Range.Text);
+            Flush(true);
+        }
+
+        /// <summary>清除范围（恢复全图）。</summary>
+        public static void ClearRange()
+        {
+            if (!Range.Has)
+            {
+                Renderer.SetHint("打印范围: 本来就是全图");
+                return;
+            }
+            Range.Clear();
+            Selector.CancelRangePick();
+            BumpStatus();
+            Bootstrap.Log("打印机: 打印范围已清除，恢复全图");
+            Renderer.SetHint("打印范围已清除，恢复全图");
+            Flush(true);
+        }
+
+        /// <summary>Ctrl+NumPad8：重置打印配置 —— 关打印机 + 清范围 + 删断点状态文件。</summary>
+        public static void ResetAll()
+        {
+            bool hadRange = Range.Has;
+            Mode = PrinterMode.Off;
+            Range.Clear();
+            Selector.CancelRangePick();
+            BumpStatus();
+            bool deleted = PrinterSave.Delete(StatePath);
+            _lastSnapshot = "";
+            _restoreTried = true;   // 本世界别再自己恢复回来
+            Bootstrap.Log("打印机: 已重置 —— 关闭 + 打印范围" + (hadRange ? "已清除" : "本来为空") +
+                " + 断点记录" + (deleted ? "已删除" : "删除失败") + "（" + Path.GetFileName(StatePath) + "）");
+            Renderer.SetHint("打印机: 已重置（关 · 范围清除 · 断点记录删除）");
+        }
+
+        /// <summary>
+        /// 进世界后调用：读断点状态 → 恢复蓝图/锚点/范围（打印机停在「关」）。
+        /// 返回 false = 没有可用状态（调用方回退到默认蓝图 ProjectionMod.bp）。
+        /// </summary>
+        public static bool TryRestore()
+        {
+            if (_restoreTried) return false;
+            _restoreTried = true;
+            try
+            {
+                string world = SafeWorldName();
+                PrinterSave s = PrinterSave.Load(StatePath);
+                if (s == null)
+                {
+                    Bootstrap.Log("打印机: 没有断点状态（" + Path.GetFileName(StatePath) + "），按默认初始化");
+                    return false;
+                }
+
+                // 世界不一致：别把 A 地图的绝对坐标套到 B 地图上
+                if (!string.IsNullOrEmpty(s.WorldName) && !string.IsNullOrEmpty(world) &&
+                    string.Compare(s.WorldName, world, StringComparison.OrdinalIgnoreCase) != 0)
+                {
+                    Bootstrap.Log("打印机: 断点属于其它世界（" + s.WorldName + " ≠ " + world + "），本世界不恢复");
+                    return false;
+                }
+
+                if (string.IsNullOrEmpty(s.BlueprintPath) || !File.Exists(s.BlueprintPath))
+                {
+                    Bootstrap.Log("打印机: 断点蓝图文件不在（" + s.BlueprintPath + "），改用默认蓝图");
+                    return false;
+                }
+                if (!BlueprintOps.LoadFileAt(s.BlueprintPath, s.OriginX, s.OriginY))
+                {
+                    Bootstrap.Log("打印机: 断点蓝图读不出来（" + s.BlueprintPath + "），改用默认蓝图");
+                    return false;
+                }
+
+                if (s.Range.Has) Range.Set(s.Range.X0, s.Range.Y0, s.Range.X1, s.Range.Y1);
+                else Range.Clear();
+
+                // ★ 安全默认：重进游戏一律从「关」开始，蓝图/锚点/范围已经就位
+                Mode = PrinterMode.Off;
+                BumpStatus();
+                _lastSnapshot = Snapshot();   // 别让 Tick 立刻又写一遍
+
+                Bootstrap.Log("打印机: 断点恢复 蓝图=" + Path.GetFileName(s.BlueprintPath) +
+                    " 锚点=(" + s.OriginX + "," + s.OriginY + ") " + Range.Text +
+                    " 上次=" + (s.WasPrinting ? "在打（恢复后停在关闭）" : "没在打") +
+                    " 保存于 " + s.SavedAt);
+                Renderer.SetHint("打印机: 已恢复上次断点（" + (Range.Has ? "含范围 " + Range.Count + " 格" : "全图") +
+                    "），按 NumPad7 继续");
+                return true;
+            }
+            catch (Exception e)
+            {
+                Bootstrap.Log("打印机: 断点恢复失败（改用默认蓝图）: " + e.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 状态变了就写盘（限频 0.5 秒 + 内容比较）。蓝图/锚点/范围/是否在打只要有一项变化就落盘，
+        /// 所以玩家中途关游戏也不会丢断点。
+        /// </summary>
+        public static void Flush(bool force)
+        {
+            try
+            {
+                DateTime now = DateTime.UtcNow;
+                if (!force && (now - _lastFlushCheck).TotalMilliseconds < 500) return;
+                _lastFlushCheck = now;
+
+                string snap = Snapshot();
+                if (!force && snap == _lastSnapshot) return;
+
+                Blueprint bp = Renderer.Current;
+                string path = BlueprintOps.CurrentPath;
+                // 既没蓝图也没范围 → 没什么可续的，别凭空造一个状态文件
+                if (string.IsNullOrEmpty(path) && !Range.Has) return;
+
+                PrinterSave s = new PrinterSave();
+                s.BlueprintPath = path ?? "";
+                if (bp != null) { s.OriginX = bp.OriginX; s.OriginY = bp.OriginY; }
+                s.Range.Has = Range.Has;
+                if (Range.Has)
+                {
+                    s.Range.X0 = Range.X0;
+                    s.Range.Y0 = Range.Y0;
+                    s.Range.X1 = Range.X1;
+                    s.Range.Y1 = Range.Y1;
+                }
+                s.WasPrinting = PrinterModeText.IsPrinting(Mode);
+                s.WorldName = SafeWorldName();
+                s.SavedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+
+                if (s.Save(StatePath)) _lastSnapshot = snap;
+                else if (force || CanLog())
+                    Bootstrap.Log("打印机: 断点状态写盘失败（" + Path.GetFileName(StatePath) + "），不影响打印");
+            }
+            catch { /* 写盘失败不影响打印 */ }
+        }
+
+        /// <summary>用于“内容有没有变”的比较串（不含时间，省得每次都算不同）。</summary>
+        private static string Snapshot()
+        {
+            StringBuilder sb = new StringBuilder();
+            Blueprint bp = Renderer.Current;
+            sb.Append(BlueprintOps.CurrentPath ?? "");
+            sb.Append('|');
+            if (bp != null) sb.Append(bp.OriginX).Append(',').Append(bp.OriginY);
+            sb.Append('|');
+            if (Range.Has) sb.Append(Range.X0).Append(',').Append(Range.Y0).Append(',')
+                .Append(Range.X1).Append(',').Append(Range.Y1);
+            sb.Append('|').Append(PrinterModeText.IsPrinting(Mode) ? "1" : "0");
+            sb.Append('|').Append(SafeWorldName());
+            return sb.ToString();
+        }
+
+        private static string SafeWorldName()
+        {
+            try
+            {
+                if (Main.gameMenu) return "";
+                return Main.worldName ?? "";
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>
+        /// 候选格的两个过滤条件（分层 L + 打印范围 NumPad8），**与**关系。
+        /// 所有选格（方块/墙/物件/电线/促动器/收尾修复）都必须先过这里，别各写一套。
+        /// wx,wy 是这格换算后的世界坐标（调用方本来就要算，不重复乘加）。
+        /// </summary>
+        private static bool PassesCell(int bx, int by, int wx, int wy)
+        {
+            return PrintFilter.Passes(Range, wx - bx, wy - by, bx, by, LayerPasses);
+        }
+
+        /// <summary>分层回调（把 Renderer.PassesLayer 包一层，好塞进 PrintFilter 的参数）。</summary>
+        private static readonly Func<int, int, bool> LayerPasses = _LayerPasses;
+
+        private static bool _LayerPasses(int bx, int by)
+        {
+            return Renderer.PassesLayer(bx, by);
+        }
 
         /// <summary>是否连电线/促动器一起打印（默认开）。</summary>
         public static bool PrintWiring = true;
@@ -52,11 +402,28 @@ namespace ProjectionMod
         {
             try
             {
-                if (!Enabled || Main.gameMenu) return;
+                if (Main.gameMenu)
+                {
+                    // 回到菜单：运行中的打印机不跨世界继续跑；下次进世界要重新读断点
+                    _restoreTried = false;
+                    if (Mode != PrinterMode.Off)
+                    {
+                        Mode = PrinterMode.Off;
+                        BumpStatus();
+                        Flush(true);
+                    }
+                    return;
+                }
+
+                // 断点状态：按需（限频 0.5 秒 + 内容变化）落盘，玩家中途关游戏也不丢进度
+                Flush(false);
+
+                if (Mode != PrinterMode.Running) return;   // 关 / 待启动 / 已暂停 都不放方块
 
                 if (Main.netMode == 1)
                 {
-                    Enabled = false;
+                    Mode = PrinterMode.Off;
+                    BumpStatus();
                     Bootstrap.Log("打印机: 多人客户端默认禁用");
                     Renderer.SetHint("打印机在多人模式默认禁用");
                     return;
@@ -120,13 +487,13 @@ namespace ProjectionMod
             {
                 BpCell c = e.cell;
                 if (!c.hasTile) continue;                               // 没有方块（纯墙格/电线格）
-                if (!Renderer.PassesLayer(e.bx, e.by)) continue;
+                int x = bp.OriginX + e.bx;
+                int y = bp.OriginY + e.by;
+                if (!PassesCell(e.bx, e.by, x, y)) continue;             // 分层 + 打印范围
                 if (c.type >= Main.tileFrameImportant.Length) continue;
                 bool platform = WorldUtil.IsPlatform(c.type);
                 if (Main.tileFrameImportant[c.type] && !platform) continue; // 家具/火把交给手动；平台放行
 
-                int x = bp.OriginX + e.bx;
-                int y = bp.OriginY + e.by;
                 Tile t;
                 if (!WorldUtil.TryTile(x, y, out t)) continue;
                 if (t.active()) continue;
@@ -176,7 +543,8 @@ namespace ProjectionMod
                 }
                 else if (CanLog())
                 {
-                    Bootstrap.Log("打印机: 范围内没有可放的方块空位（占用/超距/分层过滤）");
+                    Bootstrap.Log("打印机: 没有可放的方块空位（占用/超距/分层/打印范围过滤）" +
+                        (Range.Has ? "，" + Range.Text : ""));
                 }
                 return false;
             }
@@ -254,10 +622,10 @@ namespace ProjectionMod
             {
                 BpCell c = e.cell;
                 if (c.wall == 0) continue;                          // 该格蓝图没有墙
-                if (!Renderer.PassesLayer(e.bx, e.by)) continue;
-
                 int x = bp.OriginX + e.bx;
                 int y = bp.OriginY + e.by;
+                if (!PassesCell(e.bx, e.by, x, y)) continue;         // 分层 + 打印范围
+
                 Tile t;
                 if (!WorldUtil.TryTile(x, y, out t)) continue;
                 if (t.wall != 0) continue;                          // 已有墙就不覆盖
@@ -396,8 +764,8 @@ namespace ProjectionMod
                 if (seen.Contains(seenKey)) continue;
                 seen.Add(seenKey);
 
-                // 分层只打印当前层：多格物件以“左上角”所在的层为准，不跨层拆放
-                if (!Renderer.PassesLayer(ox, oy)) continue;
+                // 分层只打印当前层、范围只打范围内的：多格物件以“左上角”为准，不跨层/跨范围拆放
+                if (!PassesCell(ox, oy, bp.OriginX + ox, bp.OriginY + oy)) continue;
 
                 int offX = 0, offY = 0;
                 TileObjectData od = GetObjectData(c.type);
@@ -797,6 +1165,7 @@ namespace ProjectionMod
                 if (!e.cell.hasTile) continue;
                 int x = bp.OriginX + e.bx;
                 int y = bp.OriginY + e.by;
+                if (!PrintFilter.InRange(Range, x, y)) continue;   // 范围外不动（连形状也不碰）
                 Tile t;
                 if (!WorldUtil.TryTile(x, y, out t) || t == null) continue;
                 if (!t.active() || t.type != e.cell.type) continue;
@@ -819,6 +1188,7 @@ namespace ProjectionMod
                 if (!e.cell.hasFrame || e.cell.frameY < 0) continue;
                 int x = bp.OriginX + e.bx;
                 int y = bp.OriginY + e.by;
+                if (!PrintFilter.InRange(Range, x, y)) continue;
                 Tile t;
                 if (!WorldUtil.TryTile(x, y, out t) || t == null) continue;
                 if (!t.active() || t.type != e.cell.type) continue;
@@ -836,6 +1206,7 @@ namespace ProjectionMod
                 if (!e.cell.hasFrame) continue;
                 int x = bp.OriginX + e.bx;
                 int y = bp.OriginY + e.by;
+                if (!PrintFilter.InRange(Range, x, y)) continue;
                 Tile t;
                 if (!WorldUtil.TryTile(x, y, out t) || t == null) continue;
                 if (!t.active() || t.type != e.cell.type) continue;
@@ -868,10 +1239,10 @@ namespace ProjectionMod
             {
                 BpCell c = e.cell;
                 if (c.wire == 0 && !c.actuator) continue;
-                if (!Renderer.PassesLayer(e.bx, e.by)) continue;
-
                 int x = bp.OriginX + e.bx;
                 int y = bp.OriginY + e.by;
+                if (!PassesCell(e.bx, e.by, x, y)) continue;   // 分层 + 打印范围（电线与促动器共用）
+
                 Tile t;
                 if (!WorldUtil.TryTile(x, y, out t)) continue;
 

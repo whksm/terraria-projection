@@ -28,6 +28,7 @@ namespace ProjectionMod
             {
                 Log("=== ProjectionMod init ===");
                 Log("runtime: " + Environment.Version);
+                HandleCommandLine();
                 Thread t = new Thread(PatchWhenReady);
                 t.IsBackground = true;
                 t.Start();
@@ -39,6 +40,38 @@ namespace ProjectionMod
             catch (Exception e)
             {
                 TryLog("Init FAILED: " + e);
+            }
+        }
+
+        /// <summary>
+        /// 命令行开关（#8 断点续打的“清除入口”之一，另一个是 Ctrl+NumPad8）：
+        ///   Terraria.exe --printer-reset   进游戏前删掉 ProjectionMod.printer.json。
+        /// 这里只碰文件系统，不碰任何 Terraria/ReLogic 类型（启动期还不能解析那些程序集）。
+        /// </summary>
+        private static void HandleCommandLine()
+        {
+            try
+            {
+                string[] args = Environment.GetCommandLineArgs();
+                if (args == null) return;
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = args[i];
+                    if (a == null) continue;
+                    if (string.Compare(a, "--printer-reset", true) != 0 &&
+                        string.Compare(a, "-printer-reset", true) != 0) continue;
+
+                    string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                        "ProjectionMod.printer.json");
+                    bool ok = PrinterSave.Delete(path);
+                    Log("打印机: 命令行 --printer-reset → " +
+                        (ok ? "已删除断点状态" : "断点状态删除失败") + "（" + path + "）");
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                TryLog("命令行参数处理失败: " + e.Message);
             }
         }
 

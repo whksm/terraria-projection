@@ -72,7 +72,10 @@ namespace ProjectionMod
                 pl != null && pl.active,
                 pl != null ? pl.position.X : -1f,
                 pl != null ? pl.position.Y : -1f));
-            BlueprintOps.LoadDefault();
+
+            // 断点续打（#8）：有上次的状态就恢复蓝图/锚点/打印范围（打印机保持「关」）；
+            // 没有 / 恢复不了才回退到默认演示蓝图 ProjectionMod.bp。
+            if (!Printer.TryRestore()) BlueprintOps.LoadDefault();
         }
 
         /// <summary>Ctrl + 方向键：移动蓝图锚点（Shift 每次 8 格）。</summary>

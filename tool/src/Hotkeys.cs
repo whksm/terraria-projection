@@ -1,5 +1,13 @@
 // Hotkeys.cs —— 热键表（小键盘 NumPad，避开游戏调试键）
 // 只在按下瞬间触发一次（边缘检测）。
+//
+// 打印机（#8）四个键位，互不重叠：
+//   NumPad7        状态机：关 → 待启动 → 运行中 ⇄ 已暂停
+//   Ctrl+NumPad7   直接关（蓝图/锚点/范围/断点都留着）
+//   NumPad8        打印范围：开始框选 / 有范围时清除（恢复全图）
+//   Ctrl+NumPad8   重置打印配置：关 + 清范围 + 删断点状态文件
+// 为什么不用「长按 NumPad7」做暂停：长按在游戏里既没有可靠的时钟（帧率在跳），
+// 也会和游戏自身的连发冲突；三态一次按键一个含义，最好解释也最好测。
 // 兼容 .NET Framework 4.0（C# 5 语法）。
 
 using System;
@@ -13,7 +21,7 @@ namespace ProjectionMod
         private static KeyboardState _ks;
         private static bool _ctrl;
 
-        private static bool _p0, _p1, _p2, _p3, _p4, _p5, _p6, _p7, _p9;
+        private static bool _p0, _p1, _p2, _p3, _p4, _p5, _p6, _p7, _p8, _p9;
         private static bool _pL, _pPgUp, _pPgDn;
         private static bool _pUp, _pDown;
 
@@ -34,6 +42,7 @@ namespace ProjectionMod
             Edge(Keys.NumPad5, ref _p5, BlueprintOps.Capture);
             Edge(Keys.NumPad6, ref _p6, BlueprintOps.Cycle);
             Edge(Keys.NumPad7, ref _p7, TogglePrinter);
+            Edge(Keys.NumPad8, ref _p8, TogglePrintRange);
             Edge(Keys.NumPad9, ref _p9, BpPicker.Toggle);
 
             // 分层渲染：L 切模式，PgUp/PgDn 调层，Shift+PgUp/PgDn 调范围
@@ -105,11 +114,18 @@ namespace ProjectionMod
             Bootstrap.Log("蓝图建造模式: " + name);
             Renderer.SetHint("蓝图建造模式: " + name);
         }
+        /// <summary>NumPad7：打印机状态机；按住 Ctrl = 直接关。</summary>
         private static void TogglePrinter()
         {
-            Printer.Enabled = !Printer.Enabled;
-            Bootstrap.Log("打印机: " + (Printer.Enabled ? "开启（单机自动放置）" : "关闭"));
-            Renderer.SetHint("打印机: " + (Printer.Enabled ? "开启" : "关闭"));
+            if (_ctrl) Printer.ForceOff();
+            else Printer.CycleMode();
+        }
+
+        /// <summary>NumPad8：打印范围框选/清除；按住 Ctrl = 重置打印配置（含删断点状态）。</summary>
+        private static void TogglePrintRange()
+        {
+            if (_ctrl) Printer.ResetAll();
+            else Printer.ToggleRangePick();
         }
     }
 }

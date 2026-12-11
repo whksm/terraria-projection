@@ -1,6 +1,11 @@
 // Selector.cs —— 蓝图选取工具（木剑 + 右键，参考投影模组的“小木棒”）
-// NumPad7 开关。开启后手持木剑(ItemID 24)：右键点第一角 A，再右键点对角 B，
-// 把 A-B 矩形区域抓成新蓝图（含贴图帧），保存到 Blueprints\selection_*.bp 并加载。
+// 手持木剑(ItemID 24) + 右键：点第一角 A，再右键点对角 B，把 A-B 矩形区域抓成新蓝图
+// （含贴图帧），保存到 Blueprints\selection_*.bp 并加载。
+//
+// 同一套“两个角”的框选被两处复用（用途在按下之前就已确定，绝不会互相抢右键）：
+//   · 抓取蓝图：默认用途，右手右键点两个角 → 存成 .bp；
+//   · 设定打印范围：先按 NumPad8 进入框选模式（Selector.PickingRange），
+//     再点两个角 → 只记世界坐标范围给打印机用（不读世界、不写文件）。
 // 兼容 .NET Framework 4.0（C# 5 语法）。
 
 using System;
@@ -17,7 +22,32 @@ namespace ProjectionMod
         public static int ax, ay, bx, by;
         public static string Info = "";
 
+        // ===== 打印范围框选（NumPad8 开启，Printer.ToggleRangePick 调用）=====
+        /// <summary>当前右键是在“设定打印范围”，而不是“抓取蓝图”。</summary>
+        public static bool PickingRange;
+        public static bool HasRangeA;
+        public static int rax, ray;
+
         private static bool _prevRight;
+
+        public static void BeginRangePick()
+        {
+            PickingRange = true;
+            HasRangeA = false;
+            rax = 0;
+            ray = 0;
+            HasA = false;      // 抓取蓝图的 A 点作废，别让两次框选串味
+            Info = "";
+            Printer.BumpStatus();
+        }
+
+        public static void CancelRangePick()
+        {
+            if (!PickingRange && !HasRangeA) return;
+            PickingRange = false;
+            HasRangeA = false;
+            Printer.BumpStatus();
+        }
 
         public static void Tick()
         {
@@ -39,6 +69,30 @@ namespace ProjectionMod
             WorldUtil.MouseTile(out tx, out ty);
             if (!WorldUtil.InWorld(tx, ty)) return;
 
+            // ① 设定打印范围：同样的两个角，但只记坐标，不读世界、不存文件
+            if (PickingRange)
+            {
+                if (!HasRangeA)
+                {
+                    rax = tx;
+                    ray = ty;
+                    HasRangeA = true;
+                    Printer.BumpStatus();
+                    Bootstrap.Log("打印机: 打印范围 A(" + rax + "," + ray + ") 已标记，右键点对角 B");
+                    Renderer.SetHint(string.Format("打印范围: A({0},{1}) 已标记，右键选对角 B", rax, ray));
+                    return;
+                }
+                PickingRange = false;
+                HasRangeA = false;
+                int x0 = Math.Min(rax, tx);
+                int y0 = Math.Min(ray, ty);
+                int x1 = Math.Max(rax, tx);
+                int y1 = Math.Max(ray, ty);
+                Printer.SetRange(x0, y0, x1, y1);
+                return;
+            }
+
+            // ② 抓取蓝图（原有行为，一个字都没改）
             if (!HasA)
             {
                 ax = tx;
