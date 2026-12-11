@@ -7,7 +7,7 @@
 
 二、安装（二选一）
   方式 A（推荐，最简单）
-    1. 双击 TerrariaProjection_Setup_v1.3.0.exe
+    1. 双击 TerrariaProjection_Setup_v1.4.0.exe
     2. Windows 弹出“是否允许更改”，点【是】
     3. 等进度条跑完，弹出“安装完成！”就装好了：点【确定】，再点【关闭】
 
