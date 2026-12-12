@@ -48,12 +48,12 @@ Schematica）的建造辅助：把蓝图以幽灵块形式投影到世界里，�
 [release/使用说明.md](release/使用说明.md)（装好后游戏目录里叫 `投影MOD_使用说明.md`）。
 本节与这两份说的是同一件事，不会出现两套说法。
 
-> **直接下载**：[安装器 exe（64.3 MB）](https://github.com/whksm/terraria-projection/releases/download/v1.4.0/TerrariaProjection_Setup_v1.4.0.exe) ｜ [zip 包（1.1 MB）](https://github.com/whksm/terraria-projection/releases/download/v1.4.0/TerrariaProjection_v1.4.0.zip)
+> **直接下载**：[安装器 exe（64.3 MB）](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_Setup_v1.4.1.exe) ｜ [zip 包（1.1 MB）](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_v1.4.1.zip)
 
 ### 三步装好
 
 1. **退出泰拉瑞亚**（Steam 里也不要让它显示「正在运行」）；
-2. **双击 `TerrariaProjection_Setup_v1.4.0.exe`** → Windows 弹「是否允许此应用对你的设备进行更改」点 **【是】**
+2. **双击 `TerrariaProjection_Setup_v1.4.1.exe`** → Windows 弹「是否允许此应用对你的设备进行更改」点 **【是】**
    → 窗口里确认游戏目录没错 → 点 **【开始安装】** → 弹「**安装完成！**」→ 点【确定】→ 点【关闭】；
 3. 双击桌面上新出现的 **「启动泰拉瑞亚投影MOD」** 进游戏，按 **NumPad0** 开关投影（NumLock 要开）。
 
@@ -63,7 +63,7 @@ Schematica）的建造辅助：把蓝图以幽灵块形式投影到世界里，�
 ### 方式一：单文件 exe（推荐，无需装 .NET）
 
 1. 关掉正在运行的泰拉瑞亚；
-2. 下载 **[TerrariaProjection_Setup_v1.4.0.exe](https://github.com/whksm/terraria-projection/releases/download/v1.4.0/TerrariaProjection_Setup_v1.4.0.exe)**（约 64 MB，把 .NET 运行时一起打包了，所以体积偏大），
+2. 下载 **[TerrariaProjection_Setup_v1.4.1.exe](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_Setup_v1.4.1.exe)**（约 64 MB，把 .NET 运行时一起打包了，所以体积偏大），
    **双击运行**，在 UAC 提示框点「**是**」（没有弹窗就右键 → **以管理员身份运行**）；
 3. 它会自动：找游戏目录（Steam 注册表 / `libraryfolders.vdf` / 常见盘符，找不到就弹目录选择框，点【浏览…】手动选）→
    按 exe 版本备份原版（`Terraria_backup_<版本>_vanilla.exe`）→ 给入口打补丁 →
@@ -95,7 +95,7 @@ TerrariaProjection_Setup.exe --silent --shortcut-dir "D:\tmp\lnk" --shortcut-nam
 ### 方式二：zip + 安装.bat（回退方案，exe 打不开时用）
 
 1. 关掉正在运行的泰拉瑞亚；
-2. 下载 **[TerrariaProjection_v1.4.0.zip](https://github.com/whksm/terraria-projection/releases/download/v1.4.0/TerrariaProjection_v1.4.0.zip)**，**先完整解压**到任意文件夹
+2. 下载 **[TerrariaProjection_v1.4.1.zip](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_v1.4.1.zip)**，**先完整解压**到任意文件夹
    （⚠️ 不要在压缩包预览窗口里直接双击里面的文件，那样装不上）；
 3. 进解压后的文件夹，**右键 `安装.bat` → 以管理员身份运行**
    （`安装.bat` 是批处理，**不会自己弹 UAC**，必须右键提权；直接双击可能一闪而过）；
@@ -117,7 +117,7 @@ TerrariaProjection_Setup.exe --silent --shortcut-dir "D:\tmp\lnk" --shortcut-nam
 - **日志**：插件日志在游戏目录 `ProjectionMod.log`；安装器日志在 exe 同目录 `install.log`
   （不可写时退到 `%TEMP%\install.log`）——出问题这两份就够了。
 
-卸载：双击游戏目录里的 `卸载.bat`（或 `setup.cmd --restore` / `TerrariaProjection_Setup_v1.4.0.exe --restore "游戏目录"`）。
+卸载：双击游戏目录里的 `卸载.bat`（或 `setup.cmd --restore` / `TerrariaProjection_Setup_v1.4.1.exe --restore "游戏目录"`）。
 **它只用与当前 exe 版本相同的原版备份**；找不到就明确报错并提示你去 Steam 校验完整性，绝不会拿旧版本的 exe 盖上去
 （详见下一节）。
 
@@ -146,7 +146,7 @@ Steam 更新过游戏、而 mod 还在旧版本上打的补丁，就属于这种
 
 1. 关掉游戏，在 Steam 库里右键泰拉瑞亚 → **属性 → 已安装文件 → 验证游戏文件完整性**；
 2. 验证会把 `Terraria.exe` 恢复成**当前版本的原版**——同时**补丁会被清掉**，mod 暂时失效；
-3. 重新运行一次安装器（`TerrariaProjection_Setup_v1.4.0.exe` 或 zip 里的 `安装.bat`），这次会生成
+3. 重新运行一次安装器（`TerrariaProjection_Setup_v1.4.1.exe` 或 zip 里的 `安装.bat`），这次会生成
    `Terraria_backup_<当前版本>_vanilla.exe` 这份干净备份；
 4. 从桌面快捷方式或 Steam 进游戏即可（`兼容自检 11/11`）。
 
