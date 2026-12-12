@@ -99,3 +99,110 @@ else { spriteBatch.Draw(tileTarget.Texture, tileTarget.Position - screenPosition
 - `tool/src/Renderer.cs`：**未改动**（本批次只改了与泥土/材料相关的行）。
 - 本文（`notes/render-edge-lag.md`）。
 - 相关结论已同步到 `ROADMAP.md` 的「已知问题」。
+
+---
+
+# 第二次定位：**右/下边缘幽灵块缺失 = 裁剪坐标系算错**（已修）
+
+上次（第 1 节）否掉的是「相机值慢一帧」，那个结论仍然成立。这次报的现象是**新的、静态的**：
+幽灵方块**左侧/上侧正常、右侧和下侧缺一条**。这跟「移动时撕裂」不是同一个问题，
+它不需要任何时序假设就能复现 —— 只要**缩放 ≠ 1**。
+
+## 7. 矩阵语义（反编译确认，不是猜的）
+
+反编译 `Terraria.Graphics.SpriteViewMatrix`（游戏当前 1.4.6.2）：
+
+```csharp
+// SpriteViewMatrix.Rebuild()
+Vector2 vector  = new Vector2(viewport.Width, viewport.Height);      // 设备像素
+Vector2 vector2 = Utils.Round(_zoom / (1f / 128f)) * (1f / 128f);    // 缩放量化到 1/128
+Vector2 vector3 = vector * 0.5f;
+Vector2 translation = Utils.Round(vector3 - vector3 / vector2);      // 整数像素的“收缩量” T
+_zoomMatrix          = Matrix.CreateTranslation(-T) * Matrix.CreateScale(vector2);
+_transformationMatrix = identity * _zoomMatrix * Matrix.CreateTranslation(0.00390625f, ...);
+```
+
+所以 `Main.GameViewMatrix.TransformationMatrix`：
+
+| 量 | 值 | 含义 |
+|---|---|---|
+| M11 / M22 | `round(Zoom, 1/128)` | 纯缩放 |
+| M41 / M42 | `-T·z + 0.0039` | 把缩放的中心钉在**屏幕中心**上 |
+| `Translation` | `T = round(半屏 - 半屏/Zoom)` | 可见区域相对未缩放区域的收缩量 |
+
+三个关键结论：
+
+1. **矩阵里没有 `-screenPosition`**（上次的结论对）：所以插件自己减 `screenPosition` 是**必须的**，
+   不是双重变换。绘制坐标 `x*16 - (int)screenPosition.X` 这一套是对的。
+2. **矩阵的缩放是「以屏幕中心为轴」**，不是以 `screenPosition`（左上角）为轴。
+3. 因此可见世界矩形 = `screenPosition + T` 起、宽高 `= 屏宽 - 2T`（= `屏宽/Zoom`），**居中收缩**。
+   游戏的 `Camera.ScaledPosition` / `Camera.ScaledSize` 就是这么定义的，
+   `Main.GetAreaToLight()`、`ClampScreenPositionToWorld()`、`PlayerInput.SetZoom_MouseInWorld()`
+   全都用这套；`PlayerFocusedScreenPosition()` 也印证：`screenPosition = 玩家中心 - UnscaledSize/2`。
+
+**旧裁剪错在哪**：它按「左对齐」算 —— `vx0 = screenPosition/16`、`vx1 = (screenPosition + 屏宽/Zoom)/16`。
+缩放 = 1 时两者等价（所以以前在 1080p 上一直没暴露）；缩放 > 1 时可见框是居中收缩的，
+于是旧算法**左侧/上侧多算**（无害，只是多画了屏外的格），**右侧/下侧少算** —— 那一条就是缺失的幽灵块。
+
+缩放为什么常不等于 1：`Main.DoDraw` 每帧算
+`ForcedMinimumZoom = max(1, screenWidth/1920, screenHeight/1200)`；
+窗口比 1920×1200 大就**强制放大**，与玩家的「缩放」设置无关。4K 下 `Zoom` 直接是 2。
+
+## 8. 实测数据（来自游戏目录 `ProjectionMod.log` 的 heartbeat 行）
+
+日志里 `zoom=1.33` 与 `zoom=1.00` 交替出现 —— 也就是分辨率/缩放不同的时候现象应该不同，
+可复现的就是 1.33 那一档（2560×1440 全屏，forced zoom = 2560/1920 = 1.333）。
+用复刻 `SpriteViewMatrix.Rebuild` 的小程序（`tool/build/culltest/`，不进仓库）算出来的对比：
+
+| 屏幕 | 缩放 | T | 旧裁剪（左对齐） | 新裁剪（居中，= 逆矩阵） | 差异 |
+|---|---|---|---|---|---|
+| 2560×1440 | 1.3333 | 322,181 | vx 3056..3180 / vy 178..250 | vx 3076..3200 / vy 190..261 | **右少 20 格、下少 11 格**（320/181 px）；左多 20、上多 12 |
+| 2560×1440 | 2.0 | 640,360 | vx 3056..3140 / vy 178..227 | vx 3096..3180 / vy 201..250 | **右少 40 格、下少 23 格** |
+| 1920×1080 | 1.0 | 0,0 | vx 3084..3208 | vx 3084..3208 | 0（这就是它一直没暴露的原因） |
+| 3840×2160 | 2.0 | 960,540 | vx 6248..6372 / vy 310..382 | vx 6308..6432 / vy 344..415 | **右少 60 格、下少 33 格** |
+
+（对应 `screenPosition = (48938, 2891)`，即日志里 13:19:46 那一帧。）
+第三列是独立证据：把屏幕四角用 `TransformationMatrix` 的逆矩阵打回世界得到的范围，
+和「新算法」只差 ±2 格余量（±1 格浮动来自矩阵里那个 0.00390625 的 pixel-perfect 平移 + float 精度）。
+
+## 9. 选了方案 B，以及为什么不是 A
+
+- **B：绘制仍是「屏幕空间坐标 + `TransformationMatrix`」，裁剪改成矩阵反推出的世界范围。**
+- 不选 A（`Matrix.Identity` + 纯屏幕坐标）：游戏自己画方块就是这个写法
+  （`TileDrawing.DrawSingleTile` 全部是 `tileX*16 - screenPosition.X` 再套同一个矩阵），
+  用恒等矩阵会让幽灵块在缩放 ≠ 1 时**整体错位**；要在 A 里对齐，就得自己把坐标乘一遍矩阵 ——
+  那本质上就是 B，还多一份可能算错的变换。
+- 实现上没有真的去求逆矩阵：`GameViewMatrix.Translation` 就是矩阵里那个平移量，
+  直接用它反推可见范围，等价于游戏的 `Camera.ScaledPosition/ScaledSize`，**裁剪与绘制同源**且零额外成本。
+  逆矩阵只在诊断日志里算，作为独立证据。
+
+## 10. 改动清单（`tool/src/Renderer.cs`，+110 / −18）
+
+| 位置 | 改动 |
+|---|---|
+| 新增 `CullMarginTiles = 2` | 余量常量，两处裁剪共用（原来是 ±1 / ±2 各写一套） |
+| 新增 `ComputeCullRect()` | 唯一的裁剪来源：`screenPosition + Translation` 到 `screenPosition + 屏宽 - Translation` |
+| `DrawWireOverlays()`（原 185–191） | 6 行旧裁剪 → 调用 `ComputeCullRect`（余量 ±1 → ±2 统一） |
+| `Draw()`（原 817–824） | 8 行旧裁剪 → 调用 `ComputeCullRect` |
+| 新增 `LogCullDiag()` | 限频诊断日志：`screen/pos/zoom/M11 M22 M41 M42` + 旧/新/逆矩阵三套范围 + 旧算法白裁格数 |
+| 主循环 4 处 `> maxX` | 改成 `>= maxX`：`Main.tile` 合法下标是 `0..maxTilesX-1`，裁剪放宽到世界边缘后越界读会抛 IndexOutOfRange |
+
+> 电线和促动器叠画那处（`DrawWireOverlays`）也一起改了 —— 它用的是同一个矩阵、同一个余量，
+> 且是同一份 `ComputeCullRect`，不额外增加风险；难度只在「一处写错另一处对」上，共用函数正好消掉这个风险。
+
+## 11. 怎么验（改完必须由人看画面，本会话看不到）
+
+1. 进游戏，看游戏目录 `ProjectionMod.log` 里的 `cull:` 行（首次进入打一条，之后分辨率/缩放变了才再打）：
+   - `新 vx .. vy` 与 `逆矩阵 vx .. vy` 应只差 **±2 格**（余量）；
+   - `旧算法右/下各被白裁 N/N 格`：2560×1440 时应是 `20/11`，4K 全屏应是 `60/33`，1080p 应是 `0/0`。
+     若你那行是 `0/0`，说明当时缩放是 1，**这条 bug 本来就该看不见**——那就把缩放调到 1.33/2 再看一次。
+2. 站到蓝图**右侧边缘**：之前断掉的那一条（≈20 格 ≈ 屏幕宽的 1/8）应该补齐；**下边缘**同理。
+3. 左右走一段，确认没有出现新的撕裂/错位（若有，说明第 3 节猜的渲染目标滞后还在，那是另一回事）。
+4. 缩放调回 1.00 再看一眼：行为应与旧版完全一致（此时新旧裁剪相同）。
+
+回滚：`Copy-Item 'D:\steam\steamapps\common\Terraria\ProjectionMod.dll.bak-边缘裁剪-132418' 'D:\steam\steamapps\common\Terraria\ProjectionMod.dll' -Force`
+
+验证限制（如实）：本会话看不到游戏画面，所以**只做到了代码级验证** ——
+编译 0 error / 0 warning、`verify-dll.ps1` 全项通过、裁剪公式与「矩阵逆推」在 5 组参数下逐格一致、
+以及与游戏自身 `GetAreaToLight` 同源。**画面是否补齐、是否引入新撕裂，仍需第 11 节的实测确认。**
+

@@ -182,13 +182,8 @@ namespace ProjectionMod
             {
                 if (Current == null || Main.tile == null) return;
 
-                Vector2 zoom = Main.GameViewMatrix.Zoom;
-                float zx = zoom.X > 0.01f ? zoom.X : 1f;
-                float zy = zoom.Y > 0.01f ? zoom.Y : 1f;
-                int vx0 = (int)(Main.screenPosition.X / 16f) - 1;
-                int vy0 = (int)(Main.screenPosition.Y / 16f) - 1;
-                int vx1 = (int)((Main.screenPosition.X + Main.screenWidth / zx) / 16f) + 1;
-                int vy1 = (int)((Main.screenPosition.Y + Main.screenHeight / zy) / 16f) + 1;
+                int vx0, vy0, vx1, vy1;
+                ComputeCullRect(out vx0, out vy0, out vx1, out vy1);
 
                 List<WireOp> list = new List<WireOp>();
                 foreach (BpEntry e in Current.Entries)
@@ -797,6 +792,105 @@ namespace ProjectionMod
             return new Point(-1, -1);
         }
 
+        /// <summary>裁剪余量（图格）。两处裁剪共用同一个值，避免 ±1 / ±2 各写一套。</summary>
+        private const int CullMarginTiles = 2;
+
+        /// <summary>
+        /// 算出“屏幕上实际能看见的世界矩形”对应的图格范围。
+        ///
+        /// ★ 为什么必须这么算（原来错在哪）：
+        ///   绘制用的是 `sb.Begin(..., Main.GameViewMatrix.TransformationMatrix)`，
+        ///   落笔坐标是 `x * 16 - (int)Main.screenPosition.X`（屏幕空间）。
+        ///   而 `TransformationMatrix`（Terraria.Graphics.SpriteViewMatrix.Rebuild）是
+        ///       Translate(-T) * Scale(round(Zoom,1/128)) * Translate(0.00390625)
+        ///       T = round(半屏 - 半屏/Zoom)
+        ///   它**不含 -screenPosition**，但**以屏幕中心为轴放大**。也就是说缩放≠1 时，
+        ///   可见世界矩形是「以屏幕中心为中心收缩」，而不是「从 screenPosition 起、宽 屏宽/Zoom」。
+        ///   旧算法按后者算 → 左/上多算（无害），右/下少算（幽灵块缺失），
+        ///   而且缩放越大缺得越多。缩放本身也常不是 1：Main.DoDraw 里有
+        ///   ForcedMinimumZoom = max(1, 屏宽/1920, 屏高/1200)（窗口比 1920x1200 大就自动放大）。
+        ///
+        /// ★ 现在与游戏自身同源：等价于 Terraria 的 Camera.ScaledPosition / Camera.ScaledSize
+        ///   （= Main.GetAreaToLight() 用的那套），所以裁剪范围和绘制坐标出自同一个相机模型。
+        /// </summary>
+        private static void ComputeCullRect(out int x0, out int y0, out int x1, out int y1)
+        {
+            Vector2 t = Main.GameViewMatrix.Translation;   // = round(半屏 - 半屏/Zoom)，与矩阵里的平移同一个值
+
+            float left = Main.screenPosition.X + t.X;
+            float top = Main.screenPosition.Y + t.Y;
+            float right = Main.screenPosition.X + Main.screenWidth - t.X;
+            float bottom = Main.screenPosition.Y + Main.screenHeight - t.Y;
+
+            x0 = (int)Math.Floor(left / 16f) - CullMarginTiles;
+            y0 = (int)Math.Floor(top / 16f) - CullMarginTiles;
+            x1 = (int)Math.Floor(right / 16f) + CullMarginTiles;
+            y1 = (int)Math.Floor(bottom / 16f) + CullMarginTiles;
+        }
+
+        // —— 边缘裁剪取证日志（限频：相机/分辨率变了才打，另有 60 秒兜底）——
+        private static int _cullDiagVw = -1, _cullDiagVh = -1;
+        private static float _cullDiagZoom = -1f, _cullDiagTx, _cullDiagTy;
+        private static DateTime _cullDiagTime = DateTime.MinValue;
+
+        /// <summary>
+        /// 打一条诊断日志：旧算法 / 新算法 / 矩阵逆推 三套“可见图格范围”放在一起对比。
+        /// 逆推那套是独立证据——它只用 TransformationMatrix 本身，不依赖任何假设，
+        /// 新旧两套只要和它不等，就说明裁剪坐标算错了。
+        /// </summary>
+        private static void LogCullDiag(SpriteBatch sb, int vx0, int vy0, int vx1, int vy1)
+        {
+            try
+            {
+                Vector2 zoom = Main.GameViewMatrix.Zoom;
+                Vector2 t = Main.GameViewMatrix.Translation;
+                int vw = sb.GraphicsDevice.Viewport.Width;
+                int vh = sb.GraphicsDevice.Viewport.Height;
+
+                DateTime now = DateTime.UtcNow;
+                bool changed = vw != _cullDiagVw || vh != _cullDiagVh
+                    || Math.Abs(zoom.X - _cullDiagZoom) > 0.0005f
+                    || Math.Abs(t.X - _cullDiagTx) > 0.5f
+                    || Math.Abs(t.Y - _cullDiagTy) > 0.5f;
+                if (!changed && (now - _cullDiagTime).TotalSeconds < 60) return;
+
+                _cullDiagVw = vw; _cullDiagVh = vh;
+                _cullDiagZoom = zoom.X; _cullDiagTx = t.X; _cullDiagTy = t.Y;
+                _cullDiagTime = now;
+
+                // A) 旧算法：从 screenPosition 起、宽 屏宽/Zoom（左对齐）
+                float zx = zoom.X > 0.01f ? zoom.X : 1f;
+                float zy = zoom.Y > 0.01f ? zoom.Y : 1f;
+                int ax0 = (int)Math.Floor(Main.screenPosition.X / 16f) - CullMarginTiles;
+                int ay0 = (int)Math.Floor(Main.screenPosition.Y / 16f) - CullMarginTiles;
+                int ax1 = (int)Math.Floor((Main.screenPosition.X + Main.screenWidth / zx) / 16f) + CullMarginTiles;
+                int ay1 = (int)Math.Floor((Main.screenPosition.Y + Main.screenHeight / zy) / 16f) + CullMarginTiles;
+
+                // C) 独立验证：把屏幕四角用矩阵的逆变换打回世界像素
+                Matrix m = Main.GameViewMatrix.TransformationMatrix;
+                Matrix inv = Matrix.Invert(m);
+                Vector2 p0 = Vector2.Transform(Vector2.Zero, inv) + Main.screenPosition;
+                Vector2 p1 = Vector2.Transform(new Vector2(vw, vh), inv) + Main.screenPosition;
+                // 重力翻转（gravDir=-1）时矩阵带竖直镜像，两个角会互换 → 取 min/max
+                float l = Math.Min(p0.X, p1.X), r = Math.Max(p0.X, p1.X);
+                float tp = Math.Min(p0.Y, p1.Y), bt = Math.Max(p0.Y, p1.Y);
+                int cx0 = (int)Math.Floor(l / 16f), cx1 = (int)Math.Floor(r / 16f);
+                int cy0 = (int)Math.Floor(tp / 16f), cy1 = (int)Math.Floor(bt / 16f);
+
+                Bootstrap.Log(string.Format(
+                    "cull: vp {0}x{1} screen {2}x{3} pos {4:F0},{5:F0} zoom {6:F3} T {7:F1},{8:F1}"
+                    + " | M11 {9:F4} M22 {10:F4} M41 {11:F2} M42 {12:F2}"
+                    + " | 旧 vx {13}..{14} vy {15}..{16} | 新 vx {17}..{18} vy {19}..{20}"
+                    + " | 逆矩阵 vx {21}..{22} vy {23}..{24} | 旧算法右/下各被白裁 {25}/{26} 格",
+                    vw, vh, Main.screenWidth, Main.screenHeight,
+                    Main.screenPosition.X, Main.screenPosition.Y, zoom.X, t.X, t.Y,
+                    m.M11, m.M22, m.M41, m.M42,
+                    ax0, ax1, ay0, ay1, vx0, vx1, vy0, vy1, cx0, cx1, cy0, cy1,
+                    vx1 - ax1, vy1 - ay1));
+            }
+            catch { /* 诊断失败静默，绝不影响渲染 */ }
+        }
+
         /// <summary>在 Main.DrawInterface 的 Prefix 中调用：世界之上、所有 UI 之下。</summary>
         public static void Draw()
         {
@@ -814,14 +908,10 @@ namespace ProjectionMod
 
             EnsureItemMaps();   // 物品图标贴图需要 方块→物品 反查表
 
-            Vector2 zoom = Main.GameViewMatrix.Zoom;
-            float zx = zoom.X > 0.01f ? zoom.X : 1f;
-            float zy = zoom.Y > 0.01f ? zoom.Y : 1f;
-
-            int vx0 = (int)(Main.screenPosition.X / 16f) - 2;
-            int vy0 = (int)(Main.screenPosition.Y / 16f) - 2;
-            int vx1 = (int)((Main.screenPosition.X + Main.screenWidth / zx) / 16f) + 2;
-            int vy1 = (int)((Main.screenPosition.Y + Main.screenHeight / zy) / 16f) + 2;
+            // 可见图格范围：与绘制坐标同源（相机 = screenPosition + GameViewMatrix），见 ComputeCullRect
+            int vx0, vy0, vx1, vy1;
+            ComputeCullRect(out vx0, out vy0, out vx1, out vy1);
+            LogCullDiag(sb, vx0, vy0, vx1, vy1);
 
             int maxX = Main.maxTilesX;
             int maxY = Main.maxTilesY;
@@ -836,7 +926,9 @@ namespace ProjectionMod
                 if (!PassesLayer(entry.bx, entry.by)) continue;   // 分层渲染：只画当前层
                 int tx = Current.OriginX + entry.bx;
                 int ty = Current.OriginY + entry.by;
-                if (tx < 0 || ty < 0 || tx > maxX || ty > maxY) continue;
+                // Main.tile 的合法下标是 0..maxTilesX-1（Main.tile = new Tile[maxTilesX, maxTilesY]），
+                // 裁剪放宽到世界边缘后必须用 >= 挡住越界那一列/行，否则读 tile 会抛 IndexOutOfRange
+                if (tx < 0 || ty < 0 || tx >= maxX || ty >= maxY) continue;
                 if (tx < vx0 || tx > vx1 || ty < vy0 || ty > vy1) continue;
 
                 Tile t = Main.tile[tx, ty];
@@ -897,10 +989,10 @@ namespace ProjectionMod
                 int ey1 = Math.Min(vy1, Current.OriginY + Current.Height);
                 for (int ty = ey0; ty <= ey1; ty++)
                 {
-                    if (ty < 0 || ty > maxY) continue;
+                    if (ty < 0 || ty >= maxY) continue;
                     for (int tx = ex0; tx <= ex1; tx++)
                     {
-                        if (tx < 0 || tx > maxX) continue;
+                        if (tx < 0 || tx >= maxX) continue;
                         BpCell cell;
                         if (Current.TryGet(tx - Current.OriginX, ty - Current.OriginY, out cell) && !cell.IsEmpty)
                             continue;

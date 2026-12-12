@@ -142,12 +142,18 @@
 
 ## 四、已知问题 / 已知 bug
 
-- **#1 屏幕边缘幽灵块在相机移动时“滞后/撕裂”**：**未修复**，时间盒到点。已反编译核对：
-  插件的裁剪与落笔都在 `Main.DrawInterface` 的 prefix 里**每帧现读** `screenPosition`，
-  而游戏在同一帧里给世界方块和 `DrawInterface` 用的是**同一个** `screenPosition`（见
-  [notes/render-edge-lag.md](notes/render-edge-lag.md)），所以“用上一帧相机”这个假设不成立。
-  目前最可能的解释是部分光照模式下**世界方块走渲染目标**（`tileTarget`）自带一帧错位，
-  需要实测确认（把光照切「彩色」对比一次即可）。**欢迎实测数据，欢迎 PR。**
+- **#1 屏幕边缘幽灵块「滞后/撕裂」**：**部分修复**。分成了两个问题看：
+  - **右/下边缘一条幽灵块缺失（静态、缩放≠1 就出现）** → **已修**。根因是裁剪坐标系：
+    `TransformationMatrix` 是「以屏幕中心为轴缩放」，可见世界矩形是**居中收缩**的
+    （= 游戏的 `Camera.ScaledPosition/ScaledSize`），旧裁剪却按「从 `screenPosition` 起、宽 屏宽/缩放」算，
+    于是左/上多算、右/下少算。2560×1440（强制缩放 1.333）下右少 20 格、下少 11 格。
+    现在两处裁剪共用 `ComputeCullRect()`，与绘制同源。见
+    [notes/render-edge-lag.md](notes/render-edge-lag.md) 第 7–11 节。
+  - **移动时的撕裂**：**未修复**（上次的结论仍成立）。已反编译核对：插件的裁剪与落笔都在
+    `Main.DrawInterface` 的 prefix 里**每帧现读** `screenPosition`，而游戏在同一帧里给世界方块和
+    `DrawInterface` 用的是**同一个** `screenPosition`，所以“用上一帧相机”这个假设不成立。
+    目前最可能的解释是部分光照模式下**世界方块走渲染目标**（`tileTarget`）自带一帧错位，
+    需要实测确认（把光照切「彩色」对比一次即可）。**欢迎实测数据，欢迎 PR。**
 - **`data/tile-names.json` / `data/tile-names.md` 的版权灰区（请知悉）**：
   这两份表里的中文名/英文名是从 **`Terraria.exe` 内嵌的 zh-Hans / en-US 语言资源**里抽出来的，
   属于 Re-Logic 的游戏内容（翻译文本），**不是本项目的原创内容**。
