@@ -107,11 +107,11 @@ Classify(netMode, dedServ, isHostAndPlay, serverIsLoopback) →
     netMode == 0                                → SinglePlayer
     netMode == 2 || dedServ                     → DedicatedServer      （没有本地玩家，打印机不可能跑）
     isHostAndPlay                               → HostAndPlay          （房主）
-    其他（netMode == 1 且不是房主）              → RemoteClient         （进别人房间）
+    其他（netMode == 1 且不是房主）              → ClientOnForeignServer（进别人的服务器；v1.4.1 及以前叫 RemoteClient）
 ```
 
 `serverIsLoopback` 只用于日志里说明「房主标记丢失但连的是本机」，**不参与放行判定** ——
-宁可少放行也不误放行。
+它只能说明“连的是本机”，不能说明“我是房主”。
 
 ---
 
