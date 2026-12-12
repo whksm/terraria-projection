@@ -247,15 +247,17 @@ if (Main.netMode == 2)
 
 > ⚠️ 顺带更正 ROADMAP 里的一句旧判断：`#11` 章节写的「客户端强行发方块更新包只会被服务端拒绝
 > 或造成不一致」**不成立** —— 服务端不拒绝、会照单全收并转发。真正的限制是：**进别人的房间时，
-> 房主没有授权你自动化改他的世界**（这也是本项目默认禁用的理由），不是技术做不到。
+> 房主没有授权你自动化改他的世界**（这条“授权”是服务器规则问题，技术上拦不住）。
 
 ---
 
 ## 4. 由此确定的实现边界
 
-1. **默认关闭**：`ProjectionMod.json` 里 `allowMultiplayerPrint: false`，缺文件/坏文件一律当 `false`。
-2. **只有 `HostAndPlay` 且开关打开**才允许打印；`RemoteClient` / `DedicatedServer` 一律禁用并明确提示。
-3. **判断不出房主 → 不放行**（`serverIsLoopback` 只写日志，不作为放行依据）。
+1. **默认开启（v1.4.2 起）**：`ProjectionMod.json` 里 `allowMultiplayerPrint: true`，缺文件/没有这个键
+   → 默认 `true`；键在但值看不懂 → `false`（宁可不生效）。显式写 `false` 一定完全禁用。
+2. **v1.4.2 起 `ClientOnForeignServer`（进别人的服务器）也放行**（用户明确要求、知情并接受风险），
+   HUD 常显风险警示、非房主同步攒批收紧到 ≤2 区域；`DedicatedServer` 恒禁用。
+3. **判断不出房主 → 按“进别人的服务器”处理**（`serverIsLoopback` 只写日志，不作为放行依据）。
 4. **同步攒批**：一个 tick 内的所有放置攒成一个批次，按 region 合并后一次 `SendTileSquare`，
    矩形自行裁到 `[3, maxTilesX-4] × [3, maxTilesY-4]`、单边 ≤128。
 5. **单人 `Main.netMode == 0` 路径一行都不动**（`Printer.Sync` 首行 `if (Main.netMode != 1) return;` 保持原样，

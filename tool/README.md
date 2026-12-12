@@ -61,7 +61,7 @@ pwsh -NoProfile -File tool\tests\run-format-tests.ps1    # 34 项，失败即 th
 ## 联机打印测试（不需要游戏，也不需要联网）
 
 ```powershell
-pwsh -NoProfile -File tool\tests\run-multiplayer-tests.ps1   # 60 项，失败即 throw / 退出码 1
+pwsh -NoProfile -File tool\tests\run-multiplayer-tests.ps1   # 79 项，失败即 throw / 退出码 1
 ```
 
 `tool/src/Multiplayer.cs` 刻意**不引用 Terraria/XNA**（读写 `Main.netMode` / `Netplay.IsHostAndPlay`
@@ -69,10 +69,10 @@ pwsh -NoProfile -File tool\tests\run-multiplayer-tests.ps1   # 60 项，失败�
 
 | 分组 | 内容 |
 |---|---|
-| ① 主机判定 | `Classify(netMode, dedServ, isHostAndPlay, serverIsLoopback)` 的 4 种组合：单人 / 进别人房间 / 房主开房 / 专用服务端；连 `127.0.0.1` 但没房主标记 → 仍算“进别人房间”（宁可少放行） |
-| ② 放行与文案 | 单人恒放行（开关不影响）；联机必须「房主 + 开关 true」；被挡时 HUD 文案与约定一字不差 |
+| ① 主机判定 | `Classify(netMode, dedServ, isHostAndPlay, serverIsLoopback)` 的 4 种组合：单人 / 进别人房间 / 房主开房 / 专用服务端；连 `127.0.0.1` 但没房主标记 → 仍算“进别人房间” |
+| ② 放行与文案 | **4 种角色 × 开关开/关**：单人恒放行；房主与进别人服务器都看开关（默认开）；专用服务端恒禁。HUD 文案一字不差，含非房主常显的风险警示（房主不显示） |
 | ③ 同步攒批 | N 个坐标合并后**必须覆盖全部坐标**；密集 400 格 → 1 个矩形；散点不许硬拼成巨包；200 组随机批次的不变量（覆盖 / 数量 ≤ 坐标数 / 边界 / 单边 ≤255）；同格重复 Add 去重成 1 个 |
-| ④ 配置容错 | `ProjectionMod.json` 缺失 / `"true"` 字符串 / 写错的布尔 / 截断 / 非 JSON → 一律当关闭；`EnsureExists` 绝不覆盖玩家改过的值 |
+| ④ 配置容错 | **缺省 = 开启**；显式 `false` 一定生效；键在但值看不懂（`"true"` 字符串 / 写错的布尔 / 缺值）→ 当关闭；`EnsureExists` 绝不覆盖玩家改过的值 |
 
 调研结论（1.4.6.2 反编译）见 [notes/multiplayer-print.md](../notes/multiplayer-print.md)。
 **联机行为未实机验证**，验证步骤在 [README.md](../README.md) 的「联机打印（试验性，未实机验证）」一节。

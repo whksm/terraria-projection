@@ -58,7 +58,7 @@ code are hard to miss. Bug reports and ideas are welcome as Issues; please be ki
 
 ## Installation
 
-> **Direct download**: [Installer exe (64.3 MB)](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_Setup_v1.4.1.exe) | [zip (1.1 MB)](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_v1.4.1.zip)
+> **Direct download**: [Installer exe (64.3 MB)](https://github.com/whksm/terraria-projection/releases/download/v1.4.2/TerrariaProjection_Setup_v1.4.2.exe) | [zip (1.1 MB)](https://github.com/whksm/terraria-projection/releases/download/v1.4.2/TerrariaProjection_v1.4.2.zip)
 > ⚠️ **The detailed install guides are Chinese-only.** `安装前必读.txt` (a one-page read-me-first) and
 > `使用说明.md` (the full manual, installed into the game folder as `投影MOD_使用说明.md`) ship inside the release
 > and are written in Chinese; there is no English translation yet. The sections below cover the whole procedure in
@@ -67,7 +67,7 @@ code are hard to miss. Bug reports and ideas are welcome as Issues; please be ki
 ### Three steps
 
 1. **Quit Terraria** (make sure Steam no longer shows it as running either);
-2. **Double-click `TerrariaProjection_Setup_v1.4.1.exe`** → when Windows asks whether to allow the app to make
+2. **Double-click `TerrariaProjection_Setup_v1.4.2.exe`** → when Windows asks whether to allow the app to make
    changes to your device, click **Yes** → check that the detected game folder is right → click **Start install** →
    when **Install complete!** appears, click OK, then Close;
 3. Launch **"启动泰拉瑞亚投影MOD"** from the desktop shortcut and press **NumPad0** to toggle the projection
@@ -79,7 +79,7 @@ installing, see the FAQ in [release/使用说明.md](release/使用说明.md) (C
 ### Option A: single-file exe (recommended, no .NET install needed)
 
 1. Close Terraria if it is running;
-2. Download **[TerrariaProjection_Setup_v1.4.1.exe](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_Setup_v1.4.1.exe)** from Releases (about 64 MB — it carries the .NET runtime with
+2. Download **[TerrariaProjection_Setup_v1.4.2.exe](https://github.com/whksm/terraria-projection/releases/download/v1.4.2/TerrariaProjection_Setup_v1.4.2.exe)** from Releases (about 64 MB — it carries the .NET runtime with
    it, hence the size), **double-click it**, and confirm the UAC prompt with **Yes** (if no prompt appears,
    right-click → **Run as administrator**);
 3. It will: locate the game folder (Steam registry, `libraryfolders.vdf`, common drive letters; if that fails it
@@ -115,7 +115,7 @@ TerrariaProjection_Setup.exe --silent --shortcut-dir "D:\tmp\lnk" --shortcut-nam
 ### Option B: zip + 安装.bat (fallback, if the exe won't launch)
 
 1. Close Terraria if it is running;
-2. Download **[TerrariaProjection_v1.4.1.zip](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_v1.4.1.zip)** and **extract it fully** to any folder (⚠️ don't double-click files
+2. Download **[TerrariaProjection_v1.4.2.zip](https://github.com/whksm/terraria-projection/releases/download/v1.4.2/TerrariaProjection_v1.4.2.zip)** and **extract it fully** to any folder (⚠️ don't double-click files
    from inside the zip preview window — that won't install anything);
 3. In the extracted folder, **right-click `安装.bat` → Run as administrator** (`安装.bat` is a batch file and **does
    not raise UAC by itself** — you have to elevate it; a plain double-click may just flash and close);
@@ -138,7 +138,7 @@ TerrariaProjection_Setup.exe --silent --shortcut-dir "D:\tmp\lnk" --shortcut-nam
   `%TEMP%\install.log`). Those two are enough for almost any problem.
 
 Uninstall: double-click `卸载.bat` in the game folder (or `setup.cmd --restore` /
-`TerrariaProjection_Setup_v1.4.1.exe --restore "game dir"`). **It only restores a vanilla backup matching the current
+`TerrariaProjection_Setup_v1.4.2.exe --restore "game dir"`). **It only restores a vanilla backup matching the current
 exe version**; if there isn't one it fails loudly and tells you to verify the game in Steam, and it will never put an
 older exe in place (see the next section).
 
@@ -171,7 +171,7 @@ This is what happens when Steam updated the game while the mod was still patched
 1. Close the game, then in Steam right-click Terraria → **Properties → Installed Files → Verify integrity of game files**;
 2. Verification restores `Terraria.exe` to the **current vanilla build** — and **wipes the patch**, so the mod stops
    working for now;
-3. Run the installer again (`TerrariaProjection_Setup_v1.4.1.exe`, or `安装.bat` from the zip); this time it writes
+3. Run the installer again (`TerrariaProjection_Setup_v1.4.2.exe`, or `安装.bat` from the zip); this time it writes
    `Terraria_backup_<current version>_vanilla.exe`;
 4. Launch from the desktop shortcut or from Steam — `compat self-check 11/11`.
 
@@ -222,29 +222,37 @@ Full details in [release/使用说明.md](release/使用说明.md) (Chinese); de
 
 > ⚠️ **This whole feature is the product of decompilation plus pure-logic tests. Nobody has run it on two real
 > machines yet.** The single-player path (`Main.netMode == 0`) is byte-for-byte unchanged, so its risk is zero;
-> the only risky path is "press NumPad7 while running Host & Play".
+> the only risky path is "press NumPad7 while connected to multiplayer (hosting or joining)".
 
-**Off by default.** The switch lives in `ProjectionMod.json` in the game folder:
+**On by default.** The switch lives in `ProjectionMod.json` in the game folder:
 
 ```json
 {
-  "allowMultiplayerPrint": false
+  "allowMultiplayerPrint": true
 }
 ```
 
-Set it to `true` to allow printing while hosting (no restart needed — it takes effect within 2 seconds).
-If the file does not exist the mod writes a default one; **if it already exists the mod never touches it**.
+Set it to `false` to **disable multiplayer printing completely** (no restart needed — it takes effect within
+2 seconds; an explicit `false` always wins). If the file does not exist the mod writes a default one (`true`);
+**if it already exists the mod never touches it**.
 
-**Host only.** The check is `Netplay.IsHostAndPlay` (in 1.4, Host & Play is "client + child `TerrariaServer.exe`
-process", so this process is never the server — see [notes/multiplayer-print.md](notes/multiplayer-print.md)).
+### ⚠️ Risk warning (read this first)
+
+> ⚠️ Using multiplayer printing on a public or someone else's server can get you treated as an auto-build cheat
+> and kicked or banned; the feature can also be abused to spawn blocks inside other players' builds.
+> **Use at your own risk** — we recommend using it only on your own or your friends' servers.
 
 | Where you are | Printing | What the HUD says |
 |---|---|---|
 | Single player | ✅ works (exactly as before) | `打印机: 关/待启动/运行中/已暂停` |
-| Hosting (Host & Play) + switch `true` | ✅ allowed (**not verified** ) | same as above |
-| Hosting but switch still `false` | ❌ disabled | `打印机: 已判定为房主，但 ProjectionMod.json 里 allowMultiplayerPrint 还是 false` |
-| Joined someone else's server | ❌ disabled | `打印机: 多人联机仅支持主机模式（请由房主开启）` |
-| Dedicated server | ❌ disabled | `打印机: 专用服务端没有本地玩家，不支持打印` |
+| Hosting (Host & Play) | ✅ allowed (**not verified**) | same as above (no warning — avoids noise) |
+| Joined someone else's server | ✅ allowed (**risky**, see the warning above) | `打印机: 联机模式（非房主）— 在公共服务器使用可能被判定为作弊` |
+| Dedicated server | ❌ disabled (no local player) | `打印机: 专用服务端没有本地玩家，不支持打印` |
+| Switch set to `false` (any multiplayer case) | ❌ fully disabled | host: `打印机: 已判定为房主，但 ProjectionMod.json 里 allowMultiplayerPrint 还是 false`<br>anyone else: `打印机: 联机打印已在 ProjectionMod.json 里关闭（allowMultiplayerPrint=false）` |
+
+**Extra throttle when not hosting** — the per-tick sync batching target is tightened from ≤4 regions to **≤2**
+regions (fewer, larger packets). The log line names the current mode:
+`打印机: 同步 N 格 → M 个区域（进别人的服务器（非房主，有限流），目标 ≤2）`.
 
 **Batched sync** — every tile placed in one tick is accumulated and merged into as few `SendTileSquare` regions as
 possible (each region is clamped to at least 3 tiles from the world edge and to ≤128 tiles per side) instead of one
@@ -252,7 +260,8 @@ packet per tile. Sync failures are only logged (`打印机: 同步` in `Projecti
 
 **To help turn this into "verified" (two machines):**
 
-1. Host: install the mod, set `allowMultiplayerPrint` to `true`. The joining player does **not** need the mod.
+1. Host: install the mod (`allowMultiplayerPrint` is `true` by default — nothing to change; if you set it to
+   `false` earlier, set it back). The joining player does **not** need the mod.
 2. Host: main menu → Multiplayer → **Host & Play** → pick a world → start.
 3. Guest: join by IP (use `127.0.0.1` for a same-machine test).
 4. Once both are in the world, host presses `NumPad7` twice (armed → running) and lets the printer place blocks.
@@ -262,8 +271,8 @@ packet per tile. Sync failures are only logged (`打印机: 同步` in `Projecti
    - ③ the new blocks look correct on the guest's side (no wrong frames — check walls, wire colours, actuators, platforms);
    - ④ nobody gets kicked, and the host's log shows both `打印机: 联机判定 → HostAndPlay … → 允许打印` and
      `打印机: 同步 N 格 → M 个区域`.
-6. Also note the `M` in `同步 N 格 → M 个区域`: it is normally 1–3. If it stays in the dozens, merging is not working —
-   please tell us.
+6. Also note the `M` in `同步 N 格 → M 个区域`: it is normally 1–3 (≤2 when not hosting). If it stays in the dozens,
+   merging is not working — please tell us.
 
 
 ## Blueprint editor
@@ -364,9 +373,10 @@ old DLL and replaces it in the game folder.
 ## Known limitations
 
 - Backups are per version: after a game update you **must re-run the installer** to get a backup for the new build
-- The printer is disabled in multiplayer by default (it would look like cheating). You can enable it for
-  **Host & Play** sessions — see [Multiplayer printing](#multiplayer-printing-experimental-not-verified-in-a-real-multiplayer-session)
-  above — but that path **has not been verified in a real session**
+- The printer is **enabled in multiplayer by default** (Host & Play, and joining someone else's server). If you would
+  rather not have it there, write `"allowMultiplayerPrint": false` — see
+  [Multiplayer printing](#multiplayer-printing-experimental-not-verified-in-a-real-multiplayer-session) above.
+  Note it **has not been verified in a real session**, and using it on public servers can get you kicked or banned
 - Print range, pause state and the resume record are stored in `ProjectionMod.printer.json` in the game folder;
   it is world-name aware (no cross-world leakage) and a damaged file only falls back to the default blueprint.
   `Ctrl+NumPad8` or `Terraria.exe --printer-reset` deletes it
@@ -388,9 +398,10 @@ This is a prototype, and anyone is welcome to take it further:
 ## Disclaimer
 
 - Not affiliated with Re-Logic or with Terraria in any way
-- Modifying `Terraria.exe` is an unofficial approach. **In multiplayer, use projection and placement restriction only,
-  not the printer** — unless it is *your own* Host & Play session **and** you have explicitly enabled
-  `allowMultiplayerPrint` (see above; that path is still unverified)
+- Modifying `Terraria.exe` is an unofficial approach. **Multiplayer printing is on by default, so judge each situation
+  yourself**: on a public or someone else's server it can be seen as an auto-build cheat (kick/ban) and it can be
+  abused to spawn blocks inside other players' builds. **Use at your own risk**; set
+  `"allowMultiplayerPrint": false` to turn it off entirely (that path is still unverified — see above)
 - Judge for yourself whether a use case is appropriate; use at your own risk
 
 ## Credits and inspiration

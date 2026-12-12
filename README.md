@@ -48,12 +48,12 @@ Schematica）的建造辅助：把蓝图以幽灵块形式投影到世界里，�
 [release/使用说明.md](release/使用说明.md)（装好后游戏目录里叫 `投影MOD_使用说明.md`）。
 本节与这两份说的是同一件事，不会出现两套说法。
 
-> **直接下载**：[安装器 exe（64.3 MB）](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_Setup_v1.4.1.exe) ｜ [zip 包（1.1 MB）](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_v1.4.1.zip)
+> **直接下载**：[安装器 exe（64.3 MB）](https://github.com/whksm/terraria-projection/releases/download/v1.4.2/TerrariaProjection_Setup_v1.4.2.exe) ｜ [zip 包（1.1 MB）](https://github.com/whksm/terraria-projection/releases/download/v1.4.2/TerrariaProjection_v1.4.2.zip)
 
 ### 三步装好
 
 1. **退出泰拉瑞亚**（Steam 里也不要让它显示「正在运行」）；
-2. **双击 `TerrariaProjection_Setup_v1.4.1.exe`** → Windows 弹「是否允许此应用对你的设备进行更改」点 **【是】**
+2. **双击 `TerrariaProjection_Setup_v1.4.2.exe`** → Windows 弹「是否允许此应用对你的设备进行更改」点 **【是】**
    → 窗口里确认游戏目录没错 → 点 **【开始安装】** → 弹「**安装完成！**」→ 点【确定】→ 点【关闭】；
 3. 双击桌面上新出现的 **「启动泰拉瑞亚投影MOD」** 进游戏，按 **NumPad0** 开关投影（NumLock 要开）。
 
@@ -63,7 +63,7 @@ Schematica）的建造辅助：把蓝图以幽灵块形式投影到世界里，�
 ### 方式一：单文件 exe（推荐，无需装 .NET）
 
 1. 关掉正在运行的泰拉瑞亚；
-2. 下载 **[TerrariaProjection_Setup_v1.4.1.exe](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_Setup_v1.4.1.exe)**（约 64 MB，把 .NET 运行时一起打包了，所以体积偏大），
+2. 下载 **[TerrariaProjection_Setup_v1.4.2.exe](https://github.com/whksm/terraria-projection/releases/download/v1.4.2/TerrariaProjection_Setup_v1.4.2.exe)**（约 64 MB，把 .NET 运行时一起打包了，所以体积偏大），
    **双击运行**，在 UAC 提示框点「**是**」（没有弹窗就右键 → **以管理员身份运行**）；
 3. 它会自动：找游戏目录（Steam 注册表 / `libraryfolders.vdf` / 常见盘符，找不到就弹目录选择框，点【浏览…】手动选）→
    按 exe 版本备份原版（`Terraria_backup_<版本>_vanilla.exe`）→ 给入口打补丁 →
@@ -95,7 +95,7 @@ TerrariaProjection_Setup.exe --silent --shortcut-dir "D:\tmp\lnk" --shortcut-nam
 ### 方式二：zip + 安装.bat（回退方案，exe 打不开时用）
 
 1. 关掉正在运行的泰拉瑞亚；
-2. 下载 **[TerrariaProjection_v1.4.1.zip](https://github.com/whksm/terraria-projection/releases/download/v1.4.1/TerrariaProjection_v1.4.1.zip)**，**先完整解压**到任意文件夹
+2. 下载 **[TerrariaProjection_v1.4.2.zip](https://github.com/whksm/terraria-projection/releases/download/v1.4.2/TerrariaProjection_v1.4.2.zip)**，**先完整解压**到任意文件夹
    （⚠️ 不要在压缩包预览窗口里直接双击里面的文件，那样装不上）；
 3. 进解压后的文件夹，**右键 `安装.bat` → 以管理员身份运行**
    （`安装.bat` 是批处理，**不会自己弹 UAC**，必须右键提权；直接双击可能一闪而过）；
@@ -117,7 +117,7 @@ TerrariaProjection_Setup.exe --silent --shortcut-dir "D:\tmp\lnk" --shortcut-nam
 - **日志**：插件日志在游戏目录 `ProjectionMod.log`；安装器日志在 exe 同目录 `install.log`
   （不可写时退到 `%TEMP%\install.log`）——出问题这两份就够了。
 
-卸载：双击游戏目录里的 `卸载.bat`（或 `setup.cmd --restore` / `TerrariaProjection_Setup_v1.4.1.exe --restore "游戏目录"`）。
+卸载：双击游戏目录里的 `卸载.bat`（或 `setup.cmd --restore` / `TerrariaProjection_Setup_v1.4.2.exe --restore "游戏目录"`）。
 **它只用与当前 exe 版本相同的原版备份**；找不到就明确报错并提示你去 Steam 校验完整性，绝不会拿旧版本的 exe 盖上去
 （详见下一节）。
 
@@ -146,7 +146,7 @@ Steam 更新过游戏、而 mod 还在旧版本上打的补丁，就属于这种
 
 1. 关掉游戏，在 Steam 库里右键泰拉瑞亚 → **属性 → 已安装文件 → 验证游戏文件完整性**；
 2. 验证会把 `Terraria.exe` 恢复成**当前版本的原版**——同时**补丁会被清掉**，mod 暂时失效；
-3. 重新运行一次安装器（`TerrariaProjection_Setup_v1.4.1.exe` 或 zip 里的 `安装.bat`），这次会生成
+3. 重新运行一次安装器（`TerrariaProjection_Setup_v1.4.2.exe` 或 zip 里的 `安装.bat`），这次会生成
    `Terraria_backup_<当前版本>_vanilla.exe` 这份干净备份；
 4. 从桌面快捷方式或 Steam 进游戏即可（`兼容自检 11/11`）。
 
@@ -178,30 +178,34 @@ Steam 更新过游戏、而 mod 还在旧版本上打的补丁，就属于这种
 
 > ⚠️ **这一条是反编译推理 + 纯逻辑测试的产物，联机行为没有在任何真实联机会话里跑过。**
 > 单人（`Main.netMode == 0`）的打印路径一行都没改，所以它的风险是 0；
-> 有风险的部分只在「Host & Play 时按 NumPad7」这一条路上。
+> 有风险的部分只在「联机（自己开房 / 进别人的服务器）时按 NumPad7」这条路上。
 
-**默认关闭。** 开关在游戏目录的 `ProjectionMod.json`：
+**默认开启。** 开关在游戏目录的 `ProjectionMod.json`：
 
 ```json
 {
-  "allowMultiplayerPrint": false
+  "allowMultiplayerPrint": true
 }
 ```
 
-改成 `true` 才可能在联机里打印（改完不用重启游戏，最多 2 秒后生效）。文件不存在时插件会自己
-写一份默认的；**已经存在就一个字都不会动**，不会被插件覆盖。
+改成 `false` 可以**完全禁用**联机打印（改完不用重启游戏，最多 2 秒后生效）。文件不存在时插件会自己
+写一份默认的（`true`）；**已经存在就一个字都不会动**，不会被插件覆盖 —— 你写的 `false` 一定生效。
 
-**只有房主能开。** 判定依据是 `Netplay.IsHostAndPlay`（1.4 的 Host & Play 是「客户端 +
-子进程 `TerrariaServer.exe`」，本进程不可能是服务器，详见
-[notes/multiplayer-print.md](notes/multiplayer-print.md)）。
+### ⚠️ 风险警告（用之前请读）
+
+> ⚠️ 在公共或他人服务器使用联机打印，可能被管理员视为自动建造外挂，导致被踢或封禁；
+> 该功能也能被用来往他人建筑里刷方块。**风险自负**，建议只在朋友或自己的服务器使用。
 
 | 你在哪 | 打印 | HUD 上写什么 |
 |---|---|---|
 | 单人 | ✅ 可用（和以前完全一样） | `打印机: 关/待启动/运行中/已暂停` |
-| 自己开房（Host & Play）+ 开关 `true` | ✅ 可用（**未实机验证**） | 同上 |
-| 自己开房但开关还是 `false` | ❌ 禁用 | `打印机: 已判定为房主，但 ProjectionMod.json 里 allowMultiplayerPrint 还是 false` |
-| 进别人的房间 | ❌ 禁用 | `打印机: 多人联机仅支持主机模式（请由房主开启）` |
-| 专用服务端 | ❌ 禁用 | `打印机: 专用服务端没有本地玩家，不支持打印` |
+| 自己开房（Host & Play） | ✅ 可用（**未实机验证**） | 同上（不显示警告，避免噪音） |
+| 进别人的服务器（非房主） | ✅ 可用（**有风险**，见上面的警告） | `打印机: 联机模式（非房主）— 在公共服务器使用可能被判定为作弊` |
+| 专用服务端 | ❌ 禁用（没有本地玩家） | `打印机: 专用服务端没有本地玩家，不支持打印` |
+| 开关写成 `false`（任何联机场景） | ❌ 完全禁用 | 房主：`打印机: 已判定为房主，但 ProjectionMod.json 里 allowMultiplayerPrint 还是 false`<br>非房主：`打印机: 联机打印已在 ProjectionMod.json 里关闭（allowMultiplayerPrint=false）` |
+
+**非房主额外限流**：同一 tick 内的同步攒批目标从 ≤4 个区域收紧到 **≤2 个区域**（包更少更大），
+日志里会写明当前模式：`打印机: 同步 N 格 → M 个区域（进别人的服务器（非房主，有限流），目标 ≤2）`。
 
 **批量同步**：一个 tick 内放的所有格子会先攒起来，按区域合并成尽量少的 `SendTileSquare`
 （区域自动裁到离世界边缘 ≥3 格、单边 ≤128 格），而不是每格发一个包。
@@ -209,7 +213,7 @@ Steam 更新过游戏、而 mod 还在旧版本上打的补丁，就属于这种
 
 **想帮我们把它变成「已实机验证」，请按这个步骤跑一遍（两台机器）：**
 
-1. 房主：装好 mod，把 `ProjectionMod.json` 的 `allowMultiplayerPrint` 改成 `true`；
+1. 房主：装好 mod（`allowMultiplayerPrint` 默认就是 `true`，不用改；以前手动关过的话改成 `true`）；
    客户端（朋友）**不用装 mod**。
 2. 房主：主菜单 → 多人游戏 → **Host & Play** → 选一个世界 → 设密码/端口 → 开始。
 3. 朋友：用「通过 IP 加入」连到房主（同机测试就用 `127.0.0.1`）。
@@ -221,7 +225,8 @@ Steam 更新过游戏、而 mod 还在旧版本上打的补丁，就属于这种
    - ③ 朋友那边看这些新方块**没有错帧/错位**（背景墙、电线颜色、促动器、平台形状各看一眼）；
    - ④ 两人都没被踢、没有 `NetMessage` 相关报错，房主的 `ProjectionMod.log` 里
      `打印机: 联机判定 → HostAndPlay … → 允许打印` 和 `打印机: 同步 N 格 → M 个区域` 都在刷。
-6. 顺手记一下：`同步 N 格 → M 个区域` 里的 M 一般是 1～3；如果长期是几十，说明合并没生效，也请告诉我们。
+6. 顺手记一下：`同步 N 格 → M 个区域` 里的 M 一般是 1～3（非房主 ≤2）；如果长期是几十，说明合并没生效，也请告诉我们。
+
 
 
 ## 目录结构
@@ -294,10 +299,12 @@ pwsh -NoProfile -File tool\tests\run-multiplayer-tests.ps1 # #11 主机判定 + 
 共 90 项，任一失败即退出码 1。
 
 联机打印（#11）的测试只编译 `tool/src/Multiplayer.cs`（同样不依赖游戏），验证
-「主机判定：单人 / 进别人房间 / 房主开房 / 专用服务端 4 种组合各自放不放行」「默认关闭且只有房主能开」
-「N 个坐标合并后的同步区域**覆盖全部坐标**、数量比逐格少、矩形在可同步边界内且单边 ≤255」
-「200 组随机批次的不变量」「`ProjectionMod.json` 缺失 / 坏值 / 类型不对 → 一律当成关闭，不抛异常」。
-共 60 项，任一失败即退出码 1。
+「主机判定：单人 / 进别人房间 / 房主开房 / 专用服务端 4 种组合各自放不放行」
+「**4 种角色 × 开关开/关**的放行矩阵（默认开启；显式 false 仍然完全禁用；专用服务端恒禁）」
+「HUD 文案与“非房主常显风险警示”一字不差」「N 个坐标合并后的同步区域**覆盖全部坐标**、数量比逐格少、
+矩形在可同步边界内且单边 ≤255」「200 组随机批次的不变量」
+「`ProjectionMod.json` 缺省 = 开启；键在但值看不懂 → 当关闭；不抛异常」。
+共 79 项，任一失败即退出码 1。
 
 脚本用 csc 编译 `ProjectionMod.dll`（`/out:...\obj-out\ProjectionMod.dll`），编完立刻用
 `tool\verify-dll.ps1` **硬校验**程序集名（Cecil 读 `AssemblyDefinition.Name.Name` 必须为
@@ -313,8 +320,9 @@ pwsh -NoProfile -File tool\tests\run-multiplayer-tests.ps1 # #11 主机判定 + 
 - 已在 **1.4.6.1 实机验证**（`Harmony patches applied OK`、`兼容自检 11/11`）；1.4.5.8 同样可用。
   游戏以后再更新（1.4.6.2+）需要重新对签名，`tool/src/Compat.cs` 的自检会指出缺了哪一项
 - 备份按版本存；更新游戏后**必须重跑一次安装器**才会生成新版本的原版备份
-- 打印机在多人模式下**默认禁用**（防止被当成作弊）。想在「自己开房」时用，
-  见上面「[联机打印（试验性，未实机验证）](#联机打印试验性未实机验证)」—— 那条路**还没实机验证过**
+- 打印机在多人模式下**默认开启**（`allowMultiplayerPrint` 默认 `true`）：单人 / 自己开房 / 进别人的服务器都能用，
+  专用服务端恒禁用。**在公共或他人服务器使用可能被判定为作弊（踢/封），风险自负**；不想冒风险就写 `false`——
+  见上面「[联机打印（试验性，未实机验证）](#联机打印试验性未实机验证)」，那条路**还没实机验证过**
 - 打印范围 / 暂停状态 / 断点续打记录存在游戏目录 `ProjectionMod.printer.json`：换世界不串档（按世界名判断），
   状态文件坏了只会退回默认蓝图，不会崩；`Ctrl+NumPad8` 或 `Terraria.exe --printer-reset` 可以清掉它
 - 蓝图目前不保存箱子内容 / 牌子文字
@@ -341,8 +349,9 @@ pwsh -NoProfile -File tool\tests\run-multiplayer-tests.ps1 # #11 主机判定 + 
 ## 免责
 
 - 与 Re-Logic / 泰拉瑞亚官方无关
-- 修改 `Terraria.exe` 属于非官方手段，**联机请只使用投影和放置限制**，不要用打印机 ——
-  除非那是**你自己开的房（Host & Play）**且你已显式打开 `allowMultiplayerPrint`
+- 修改 `Terraria.exe` 属于非官方手段。**联机打印默认开启，但请自己判断要不要在这种场合用**：
+  在公共或他人服务器上使用可能被管理员视为自动建造外挂（被踢或封禁），也能被用来往他人建筑里刷方块，
+  **风险自负**；想关掉就把 `ProjectionMod.json` 的 `allowMultiplayerPrint` 写成 `false`
   （见上面「联机打印（试验性，未实机验证）」，那条路还没实机验证过）
 - 请自行判断使用场景，风险自担
 

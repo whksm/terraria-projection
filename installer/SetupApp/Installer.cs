@@ -63,7 +63,7 @@ namespace ProjectionSetup
     internal static class Installer
     {
         public const string AppName = "泰拉瑞亚投影MOD 安装器";
-        public const string Version = "1.4.1";
+        public const string Version = "1.4.2";
         private const int TotalSteps = 6;
 
         private sealed class PayloadFile

@@ -62,14 +62,14 @@ namespace ProjectionMod
         /// HUD 是否该显示打印机状态行。
         /// 默认（材料清单 HUD 开着）**一直显示** `打印机: 关/待启动/运行中/已暂停`，一眼能看出状态；
         /// 只有玩家用 NumPad2 关掉整个 HUD 时，才只在“打印机在动 / 设了范围 / 正在框选”时显示。
-        /// #11：联机被拦下时（不是房主 / 开关没开）也一直显示那一行，别让玩家以为功能没了。
+        /// #11：联机被拦下、或「进别人的服务器」带着风险警示时也一直显示那一行，别让玩家以为功能没了。
         /// </summary>
         public static bool HasStatus
         {
             get
             {
                 return Mode != PrinterMode.Off || Range.Has || Selector.PickingRange ||
-                       Renderer.HudEnabled || NetGate.Blocked.Length > 0;
+                       Renderer.HudEnabled || NetGate.Status.Length > 0;
             }
         }
 
@@ -80,11 +80,11 @@ namespace ProjectionMod
             _statusCache = null;
         }
 
-        /// <summary>HUD 状态行：`打印机: xxx` / `打印范围: ...` / 框选提示（长度 0-3）。</summary>
+        /// <summary>HUD 状态行：`打印机: xxx` / 联机提示 / `打印范围: ...` / 框选提示（长度 0-4）。</summary>
         public static string[] StatusLines()
         {
             NetGate.Refresh();                       // 联机角色可能在游戏内变化，每次现算
-            string gate = NetGate.Blocked;           // "" = 不受限（单人恒为空）
+            string gate = NetGate.Status;            // "" = 无话可说（单人恒为空）
 
             // 缓存键：状态版本 + 框选进行到哪一步 + 材料清单 HUD 开没开（NumPad2 会影响是否显示状态行）
             //        + 联机闸门文案（进/出联机、开/关开关都会变）
@@ -95,9 +95,14 @@ namespace ProjectionMod
                 return _statusCache;
 
             List<string> lines = new List<string>();
-            // 联机被拦下时用它顶掉「打印机: 关」，免得同一个状态说两遍
-            if (gate.Length > 0) lines.Add(gate);
-            else if (HasStatus) lines.Add(PrinterModeText.Line(Mode));
+            // 被挡住：闸门文案顶掉「打印机: 关」，免得同一个状态说两遍。
+            // 只是警示（进别人服务器但允许打印）：模式行照常显示，警示再占一行，玩家仍看得到运行中/已暂停。
+            if (gate.Length > 0 && NetGate.Blocked.Length > 0) lines.Add(gate);
+            else
+            {
+                if (HasStatus) lines.Add(PrinterModeText.Line(Mode));
+                if (gate.Length > 0) lines.Add(gate);
+            }
             if (Range.Has) lines.Add(Range.Text);
             if (Selector.PickingRange)
             {
@@ -1465,8 +1470,15 @@ namespace ProjectionMod
         /// <summary>一个 tick 内的待同步坐标（合并逻辑在 Multiplayer.cs，不依赖 Terraria）。</summary>
         private static readonly TileSyncBatch _syncBatch = new TileSyncBatch();
 
-        /// <summary>batch 内的坐标 → 期望合并到几个矩形（软目标，做不到就多几个，绝不漏）。</summary>
+        /// <summary>batch 内的坐标 → 期望合并到几个矩形（软目标，做不到就多几个，绝不漏）。房主用这个。</summary>
         private const int SyncTargetRects = 4;
+
+        /// <summary>
+        /// 非房主（进别人的服务器）时的同一目标，**调小到 2**：
+        /// 包更少更大，少给服务端制造“每秒几十个 TileSquare”的观感 —— 降低被当成滥用/外挂的概率。
+        /// 合并是软目标，做不到就多几个，绝不为凑数量而漏同步。
+        /// </summary>
+        private const int SyncTargetRectsClient = 2;
 
         /// <summary>矩形离世界边缘的留白：收包方 WorldGen.InWorld(x, y, 3) 的 3。</summary>
         private const int SyncEdgePad = 3;
@@ -1506,8 +1518,11 @@ namespace ProjectionMod
                 // 单人/未放行：批次里不该有东西；万一有也直接丢掉，别往网上写
                 if (Main.netMode != 1 || !NetGate.CanPrint) { _syncBatch.Clear(); return; }
 
+                // 非房主时攒得更狠（≤2 个区域）：包更少，别让服务端觉得有人在高频刷方块
+                int targetRects = NetGate.Role == NetRole.HostAndPlay
+                    ? SyncTargetRects : SyncTargetRectsClient;
                 TileSyncRect[] rects = _syncBatch.Build(
-                    SyncTargetRects, Main.maxTilesX, Main.maxTilesY, SyncEdgePad);
+                    targetRects, Main.maxTilesX, Main.maxTilesY, SyncEdgePad);
                 int points = _syncBatch.Count;
                 int dropped = _syncBatch.Dropped;
                 _syncBatch.Clear();
@@ -1537,7 +1552,8 @@ namespace ProjectionMod
 
                 if (CanLogSync() && !Main.dedServ)
                 {
-                    Bootstrap.Log("打印机: 同步 " + points + " 格 → " + rects.Length + " 个区域" +
+                    Bootstrap.Log("打印机: 同步 " + points + " 格 → " + rects.Length + " 个区域（" +
+                        MultiplayerGuard.ModeName(NetGate.Role) + "，目标 ≤" + targetRects + "）" +
                         (failed > 0 ? "（" + failed + " 个失败）" : "") + " " + SampleRects(rects));
                 }
             }
@@ -1669,9 +1685,11 @@ namespace ProjectionMod
     /// 判定依据（反编译见 notes/multiplayer-print.md 第 1 节）：
     ///   · 1.4 的 Host &amp; Play 是「客户端 + 子进程 TerrariaServer.exe」，本进程不可能是服务器；
     ///   · 「我是房主」唯一可靠标记是 `Netplay.IsHostAndPlay`（Main.HostAndPlay 里置 true）；
-    ///   · `Netplay.ServerIP == 127.0.0.1` 只用来写日志，**不参与放行**（宁可少放行）。
+    ///   · `Netplay.ServerIP == 127.0.0.1` 只用来写日志，**不参与放行**。
     ///
-    /// ★ 单人（netMode == 0）时本类的 Blocked 恒为空串、CanPrint 恒为 true，
+    /// ★ 放行只看开关：单人恒放行；自己开房 / 进别人的服务器都看 `allowMultiplayerPrint`（默认 true）；
+    ///   专用服务端恒禁用。进别人的服务器时 HUD 常显一条风险警示（`Status`），`Blocked` 仍为空。
+    /// ★ 单人（netMode == 0）时 Blocked / Status 恒为空串、CanPrint 恒为 true，
     ///   而且连配置文件都不会去读 —— 单人行为零变化。
     /// </summary>
     internal static class NetGate
@@ -1680,12 +1698,15 @@ namespace ProjectionMod
         public const string ConfigFileName = MultiplayerConfig.FileName;
 
         public static NetRole Role = NetRole.SinglePlayer;
-        public static bool AllowMultiplayerPrint;      // ProjectionMod.json 里的开关
+        public static bool AllowMultiplayerPrint;      // ProjectionMod.json 里的开关（配置文件缺省 = true）
         public static bool HostFlag;                   // Netplay.IsHostAndPlay
         public static bool Loopback;                   // Netplay.ServerIP == 127.0.0.1
 
-        /// <summary>被挡住时的文案（"" = 允许）。</summary>
+        /// <summary>被挡住时的文案（"" = 允许）——**只用于判断能不能打印**。</summary>
         public static string Blocked = "";
+
+        /// <summary>HUD 上要显示的那一行（"" = 不显示）：被挡住时的文案，或进别人服务器时的风险警示。</summary>
+        public static string Status = "";
 
         /// <summary>是否允许打印 + 发包。单人恒 true。</summary>
         public static bool CanPrint = true;
@@ -1714,6 +1735,7 @@ namespace ProjectionMod
                 if (netMode == 0)
                 {
                     Blocked = "";
+                    Status = "";
                     CanPrint = true;
                     if (Role != NetRole.SinglePlayer)
                     {
@@ -1743,15 +1765,18 @@ namespace ProjectionMod
                 Role = MultiplayerGuard.Classify(netMode, dedServ, host, loopback);
                 CanPrint = MultiplayerGuard.AllowsPrinting(Role, AllowMultiplayerPrint);
                 Blocked = MultiplayerGuard.BlockedText(Role, AllowMultiplayerPrint);
+                Status = MultiplayerGuard.StatusText(Role, AllowMultiplayerPrint);
 
                 string sig = MakeSig();
                 if (sig != _lastSig)
                 {
                     _lastSig = sig;
-                    Bootstrap.Log("打印机: 联机判定 → " + Role + "（netMode=" + netMode +
+                    Bootstrap.Log("打印机: 联机判定 → " + Role + "（" +
+                        MultiplayerGuard.ModeName(Role) + "，netMode=" + netMode +
                         " dedServ=" + dedServ + " IsHostAndPlay=" + host +
                         " loopback=" + loopback + " allowMultiplayerPrint=" + AllowMultiplayerPrint +
-                        "）" + (Blocked.Length > 0 ? " → " + Blocked : " → 允许打印"));
+                        "）" + (Blocked.Length > 0 ? " → " + Blocked
+                                : (Status.Length > 0 ? " → 允许打印（" + Status + "）" : " → 允许打印")));
                     Printer.BumpStatus();
                 }
             }
@@ -1764,13 +1789,15 @@ namespace ProjectionMod
                     {
                         Role = NetRole.SinglePlayer;
                         Blocked = "";
+                        Status = "";
                         CanPrint = true;
                     }
                     else
                     {
-                        Role = NetRole.RemoteClient;
+                        Role = NetRole.ClientOnForeignServer;
                         CanPrint = false;
-                        Blocked = MultiplayerGuard.TextNotHost;
+                        Blocked = MultiplayerGuard.TextSwitchOffClient;
+                        Status = MultiplayerGuard.TextSwitchOffClient;
                     }
                 }
                 catch { }

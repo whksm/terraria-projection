@@ -23,20 +23,22 @@ namespace ProjectionMod
     /// <summary>本进程在网络里的角色（由 NetGate 从游戏字段翻译过来）。</summary>
     public enum NetRole
     {
-        SinglePlayer = 0,     // Main.netMode == 0：单人，打印机老路径，一切照旧
-        RemoteClient = 1,     // netMode == 1 且不是房主：进别人的房间 → 禁用
-        HostAndPlay = 2,      // netMode == 1 且 Netplay.IsHostAndPlay：自己开房 → 可开关
-        DedicatedServer = 3   // netMode == 2 / Main.dedServ：专用服务端，没有本地玩家 → 禁用
+        SinglePlayer = 0,          // Main.netMode == 0：单人，打印机老路径，一切照旧
+        ClientOnForeignServer = 1, // netMode == 1 且不是房主：进别人的服务器 → 放行但限流 + HUD 常显风险提示
+        HostAndPlay = 2,           // netMode == 1 且 Netplay.IsHostAndPlay：自己开房 → 可开关
+        DedicatedServer = 3        // netMode == 2 / Main.dedServ：专用服务端，没有本地玩家 → 恒禁用
     }
 
     /// <summary>
     /// 联机打印的放行策略（纯函数，可单测）。
-    /// 设计原则：**宁可少放行，也不误放行** —— 判不出房主时按 RemoteClient 处理。
+    /// 设计原则：**开关是唯一闸门** —— 开关开着就放行（单人/房主/进别人服务器），
+    /// 只有专用服务端恒禁用（没有本地玩家）。判不出房主时按“进别人的服务器”处理。
     /// </summary>
     public static class MultiplayerGuard
     {
-        /// <summary>不是房主时的固定文案（HUD 与日志共用，长度和措辞别乱改，用户照着它找答案）。</summary>
-        public const string TextNotHost = "打印机: 多人联机仅支持主机模式（请由房主开启）";
+        /// <summary>开关关闭时「进别人服务器」的固定文案（HUD 与日志共用，措辞别乱改）。</summary>
+        public const string TextSwitchOffClient =
+            "打印机: 联机打印已在 ProjectionMod.json 里关闭（allowMultiplayerPrint=false）";
 
         /// <summary>是房主但开关没打开时的文案（指向具体文件与字段）。</summary>
         public const string TextSwitchOff =
@@ -44,6 +46,13 @@ namespace ProjectionMod
 
         /// <summary>专用服务端（没有本地玩家，打印机本就不该跑）。</summary>
         public const string TextDedicated = "打印机: 专用服务端没有本地玩家，不支持打印";
+
+        /// <summary>
+        /// 「进别人服务器」放行时 HUD 上**常显**的警示行。
+        /// 房主模式不显示这一句（自己房里有权限，没必要报风险噪音）。
+        /// </summary>
+        public const string TextClientWarning =
+            "打印机: 联机模式（非房主）— 在公共服务器使用可能被判定为作弊";
 
         /// <summary>
         /// 角色判定。四个输入都是纯值（不碰游戏字段），
@@ -59,8 +68,8 @@ namespace ProjectionMod
             if (netMode == 2 || dedServ) return NetRole.DedicatedServer;
             if (isHostAndPlay) return NetRole.HostAndPlay;
             // serverIsLoopback 单独不足以证明「我是房主」（可能只是连了本机的另一个服务端），
-            // 所以这里不因为它翻成 HostAndPlay —— 少放行。
-            return NetRole.RemoteClient;
+            // 所以这里不因为它翻成 HostAndPlay —— 进别人的服务器就是进别人的服务器。
+            return NetRole.ClientOnForeignServer;
         }
 
         /// <summary>单人吗？单人路径必须完全不变，所有联机判断都要先问这个。</summary>
@@ -71,13 +80,15 @@ namespace ProjectionMod
 
         /// <summary>
         /// 是否允许执行打印（放方块 + 发包）。
-        /// 单人恒 true（不看开关）；联机必须「是房主」且「开关打开」。
+        /// 单人恒 true（不看开关）；联机只看开关 ——
+        /// **进别人的服务器也放行**（用户明确要求，知情并接受风险，见 README 的警告），
+        /// 唯一恒禁用是专用服务端（没有本地玩家，本来就不该跑）。
         /// </summary>
         public static bool AllowsPrinting(NetRole role, bool allowMultiplayerPrint)
         {
             if (role == NetRole.SinglePlayer) return true;
-            if (role != NetRole.HostAndPlay) return false;
-            return allowMultiplayerPrint;
+            if (role == NetRole.DedicatedServer) return false;
+            return allowMultiplayerPrint;   // HostAndPlay 与 ClientOnForeignServer 都看开关
         }
 
         /// <summary>被挡住时的提示文案；允许时为 ""（调用方据此决定要不要显示）。</summary>
@@ -88,7 +99,33 @@ namespace ProjectionMod
             {
                 case NetRole.DedicatedServer: return TextDedicated;
                 case NetRole.HostAndPlay: return TextSwitchOff;
-                default: return TextNotHost;
+                default: return TextSwitchOffClient;
+            }
+        }
+
+        /// <summary>
+        /// HUD 上要显示的那一行（"" = 不显示）。
+        /// 与 <see cref="BlockedText"/> 的区别：允许打印时**也可能**有话说 ——
+        /// 进别人的服务器时给一条常显的风险警示；房主 / 单人不给（避免噪音）。
+        /// </summary>
+        public static string StatusText(NetRole role, bool allowMultiplayerPrint)
+        {
+            if (role == NetRole.SinglePlayer) return "";
+            string blocked = BlockedText(role, allowMultiplayerPrint);
+            if (blocked.Length > 0) return blocked;
+            if (role == NetRole.ClientOnForeignServer) return TextClientWarning;
+            return "";
+        }
+
+        /// <summary>角色的中文说明（只用于日志，让玩家一眼看懂当前模式）。</summary>
+        public static string ModeName(NetRole role)
+        {
+            switch (role)
+            {
+                case NetRole.SinglePlayer: return "单人";
+                case NetRole.HostAndPlay: return "自己开房（房主）";
+                case NetRole.ClientOnForeignServer: return "进别人的服务器（非房主，有限流）";
+                default: return "专用服务端";
             }
         }
     }
@@ -330,28 +367,35 @@ namespace ProjectionMod
     /// 联机打印的配置（游戏目录 `ProjectionMod.json`）。
     ///
     /// ★ 只读为主：本 mod **不会**覆盖玩家改过的值；文件不存在时才写一份默认的。
-    /// ★ 容错是硬要求：文件缺失 / 不是 JSON / 字段缺失 / 类型不对 / 值被写成字符串 —— 
-    ///   一律当 `false`（= 禁用），绝不抛异常。宁可功能不生效，也不能误开。
+    /// ★ 默认 **开启**（用户明确要求默认可用，风险见 README 的警告段落）。
+    /// ★ 容错是硬要求：文件缺失 / 不是 JSON / 字段缺失 → 走默认（开启），绝不抛异常；
+    ///   但**写了这个键、值却看不懂**（`"false"` 带引号、`tru`、缺值）→ 当 false，
+    ///   宁可关掉也不要把玩家的“关闭”误读成“开启”。
     /// </summary>
     public sealed class MultiplayerConfig
     {
         public const string FileName = "ProjectionMod.json";
         public const string KeyAllow = "allowMultiplayerPrint";
 
-        /// <summary>联机打印总开关（默认 false：未实机验证的试验功能）。</summary>
-        public bool AllowMultiplayerPrint;
+        /// <summary>联机打印总开关（**默认 true**：单人 / 自己开房 / 进别人的服务器都允许；专用服务端恒禁用）。</summary>
+        public bool AllowMultiplayerPrint = true;
 
         public static MultiplayerConfig Default()
         {
             return new MultiplayerConfig();
         }
 
-        /// <summary>从 JSON 文本解析。任何异常情况都退回默认（禁用）。</summary>
+        /// <summary>
+        /// 从 JSON 文本解析。找不到键 → 默认（开启）；键在但值/语法不认识 → false（关）。
+        /// 任何异常情况都不抛。
+        /// </summary>
         public static MultiplayerConfig FromJson(string text)
         {
             MultiplayerConfig c = new MultiplayerConfig();
             bool v;
-            if (TryFindBool(text, KeyAllow, out v)) c.AllowMultiplayerPrint = v;
+            bool keySeenWithBadValue;
+            if (TryFindBool(text, KeyAllow, out v, out keySeenWithBadValue)) c.AllowMultiplayerPrint = v;
+            else if (keySeenWithBadValue) c.AllowMultiplayerPrint = false;
             return c;
         }
 
@@ -359,8 +403,10 @@ namespace ProjectionMod
         {
             StringBuilder sb = new StringBuilder();
             sb.Append("{\r\n");
-            sb.Append("  \"//\": \"ProjectionMod 配置。allowMultiplayerPrint 默认 false：");
-            sb.Append("联机打印是试验功能，未实机验证，只在你自己开房（Host & Play）时才建议打开。\",\r\n");
+            sb.Append("  \"//\": \"ProjectionMod 配置。allowMultiplayerPrint 默认 true（联机打印默认开启）：");
+            sb.Append("单人、自己开房、进别人的服务器都允许；专用服务端恒禁用。");
+            sb.Append("进公共或他人的服务器可能被管理员判定为作弊（踢人/封禁），风险自负；");
+            sb.Append("写成 false 可完全关闭联机打印。联机打印仍是试验功能，未实机验证。\",\r\n");
             sb.Append("  \"").Append(KeyAllow).Append("\": ");
             sb.Append(AllowMultiplayerPrint ? "true" : "false").Append("\r\n");
             sb.Append("}\r\n");
@@ -368,7 +414,7 @@ namespace ProjectionMod
         }
 
         /// <summary>
-        /// 读配置：文件不存在/读不动/内容不对 → 返回默认（禁用）。不抛异常。
+        /// 读配置：文件不存在/读不动 → 返回默认（开启）；文件内容不对 → 见 <see cref="FromJson"/>。不抛异常。
         /// </summary>
         public static MultiplayerConfig Load(string path)
         {
@@ -410,11 +456,22 @@ namespace ProjectionMod
 
         /// <summary>
         /// 在文本里找 `"key" : true/false`（也接受 1/0、True/False）。
-        /// 找不到 / 值被写成字符串 / 值不认识 → 返回 false（调用方保留默认值）。
+        /// 返回 true = 找到了并解析成功（value 有效）；false = 没找到 / 值不认识。
         /// </summary>
         public static bool TryFindBool(string text, string key, out bool value)
         {
+            bool keySeenWithBadValue;
+            return TryFindBool(text, key, out value, out keySeenWithBadValue);
+        }
+
+        /// <summary>
+        /// 同 <see cref="TryFindBool(string,string,out bool)"/>，额外告诉调用方
+        /// 「这个键出现了、但值/语法看不懂」—— 这种情况宁可当 false（关），也不当默认（开）。
+        /// </summary>
+        public static bool TryFindBool(string text, string key, out bool value, out bool keySeenWithBadValue)
+        {
             value = false;
+            keySeenWithBadValue = false;
             if (text == null || key == null || key.Length == 0) return false;
 
             string needle = "\"" + key + "\"";
@@ -432,12 +489,13 @@ namespace ProjectionMod
                 int s = p;
                 while (p < text.Length && (char.IsLetter(text[p]) || char.IsDigit(text[p]))) p++;
                 string tok = text.Substring(s, p - s).Trim();
-                if (tok.Length == 0) return false;
+                if (tok.Length == 0) { keySeenWithBadValue = true; return false; }
                 if (string.Compare(tok, "true", true, CultureInfo.InvariantCulture) == 0 ||
                     tok == "1") { value = true; return true; }
                 if (string.Compare(tok, "false", true, CultureInfo.InvariantCulture) == 0 ||
                     tok == "0") { value = false; return true; }
-                return false;                                                     // 不认识的值：保持默认
+                keySeenWithBadValue = true;                                       // 不认识的值
+                return false;
             }
             return false;
         }
