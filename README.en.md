@@ -275,6 +275,25 @@ packet per tile. Sync failures are only logged (`打印机: 同步` in `Projecti
    merging is not working — please tell us.
 
 
+### Why it works on a server (and where the limits are)
+
+In vanilla Terraria, **placement checks run on the client** — whether you have the materials and whether the tile is within reach are all decided client-side. The server then applies the tile change and broadcasts it **without validating distance or line of sight**.
+That is exactly why "auto-build" cheats work. This project's multiplayer printing uses the same avenue: **it is a modified client, and the server simply trusts what the client reports.**
+
+So, to be explicit:
+
+- This is not a server-supported feature; **no server has endorsed it**;
+- On public or someone else's server it may be treated as cheating, and you may be kicked or banned;
+- The same avenue can be used to grief other people's builds. **You are on your own for the consequences.**
+
+What this project *does* constrain:
+
+- Real inventory items are still **consumed** — no materials, no placement;
+- The player's **reach (`blockRange`) still applies** — out-of-range tiles are skipped;
+- Only tiles that exist in the blueprint but are missing in the world are touched — existing blocks are never overwritten;
+- Single-player, hosting, and joining someone else's server all use **the same constraints**; nothing is relaxed online.
+
+> In short: it batches work the player could already do one block at a time — it does not conjure blocks out of thin air.
 ## Blueprint editor
 
 The release ships a single-file browser editor, `蓝图编辑器.html`:
