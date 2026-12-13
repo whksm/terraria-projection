@@ -2,6 +2,10 @@
 
 > 这是**独立实验**，不是投影 mod 的功能。默认关闭；整份实现只在
 > `tool/src/PathSpike.cs` 一个文件里，外加两行调用；删掉这三处就能完全移除。
+>
+> **后续（Tier 0）**：同一个沙盒已经扩展成「Boss 轨迹预测的第一版可视化」
+> （`PathSpike` 改成 `partial`，新代码在 `tool/src/BossPathPredict.cs`，抑制钩子 18 → 41 个重载），
+> 见 [`boss-path-predict.md`](boss-path-predict.md)。本文档记录的是 spike 两轮的环境与结论，保持不变。
 
 ## 一句话
 

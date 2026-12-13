@@ -109,7 +109,8 @@ namespace ProjectionMod
 
                 _patched = true;
                 // 影子 AI 沙盒（独立 spike，默认关闭）：只有 ProjectionMod.json 里
-                // enablePathSpike == true 时才挂钩子/热键；默认状态这行等于空操作。
+                // enablePathSpike / enableBossPathPredict 为 true 时才挂钩子；
+                // 默认状态这行等于空操作。
                 PathSpike.Init();
                 Bootstrap.Log("绘制钩子已懒加载（DrawInterface prefix+postfix）");
                 Compat.SelfCheck();   // 依赖成员自检，游戏更新后能从日志定位缺失项
@@ -133,6 +134,10 @@ namespace ProjectionMod
         {
             try { Renderer.Draw(); }
             catch (Exception e) { Bootstrap.Log("draw hook error: " + e.Message); }
+            // Boss 轨迹预测线（Tier 0，默认关闭）：与投影无关的独立图层，
+            // 所以放在 Renderer.Draw() 之外 —— 投影关掉时它照样要画。
+            try { PathSpike.BossPathDraw(); }
+            catch (Exception e) { Bootstrap.Log("bosspath draw hook error: " + e.Message); }
         }
 
         private static void DrawAfterUI()

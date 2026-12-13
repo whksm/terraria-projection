@@ -380,6 +380,9 @@ namespace ProjectionMod
         /// <summary>影子 AI 沙盒 spike 的开关（默认 false；只由 PathSpike 读取，这里只负责写进默认文件）。</summary>
         public const string KeyPathSpike = "enablePathSpike";
 
+        /// <summary>Boss 轨迹预测（Tier 0）的开关（默认 false；同样只由 PathSpike 读取）。</summary>
+        public const string KeyBossPath = "enableBossPathPredict";
+
         /// <summary>联机打印总开关（**默认 true**：单人 / 自己开房 / 进别人的服务器都允许；专用服务端恒禁用）。</summary>
         public bool AllowMultiplayerPrint = true;
 
@@ -412,10 +415,13 @@ namespace ProjectionMod
             sb.Append("写成 false 可完全关闭联机打印。联机打印仍是试验功能，未实机验证。");
             sb.Append("enablePathSpike 默认 false：影子 AI 沙盒 spike（独立实验，默认关闭；");
             sb.Append("启用后 Ctrl+Shift+F9 触发一次，临时克隆 Boss 跑 60 tick 真实 AI 再还原世界）。");
-            sb.Append("改完重启游戏生效，见 notes/path-prefetch-spike.md。\",\r\n");
+            sb.Append("enableBossPathPredict 默认 false：Boss 轨迹预测的第一版可视化（Tier 0 实验功能，默认关闭；");
+            sb.Append("启用后世界里会从最近的活跃 Boss 身上画出一条 90 帧（1.5 秒）的预测折线）。");
+            sb.Append("改完重启游戏生效，见 notes/path-prefetch-spike.md 与 notes/boss-path-predict.md。\",\r\n");
             sb.Append("  \"").Append(KeyAllow).Append("\": ");
             sb.Append(AllowMultiplayerPrint ? "true" : "false").Append(",\r\n");
-            sb.Append("  \"").Append(KeyPathSpike).Append("\": false\r\n");
+            sb.Append("  \"").Append(KeyPathSpike).Append("\": false,\r\n");
+            sb.Append("  \"").Append(KeyBossPath).Append("\": false\r\n");
             sb.Append("}\r\n");
             return sb.ToString();
         }

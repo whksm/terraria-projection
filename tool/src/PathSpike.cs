@@ -58,7 +58,9 @@ using Terraria;
 
 namespace ProjectionMod
 {
-    public static class PathSpike
+    // 第二个 partial 部分在 BossPathPredict.cs（Tier 0 的 Boss 轨迹预测可视化）；
+    // 两边共用同一套抑制钩子 / 划痕槽位 / Main.rand 快照 / 世界快照还原 —— 沙盒只有一份。
+    public static partial class PathSpike
     {
         // ============================ 常量 / 状态 ============================
 
@@ -87,8 +89,8 @@ namespace ProjectionMod
         /// <summary>模拟中标志 —— 所有抑制钩子第一行都看它；模拟结束立即置 false，绝不留手。</summary>
         public static volatile bool Simulating;
 
-        /// <summary>配置是否开启（Init 时读一次）。</summary>
-        public static bool Enabled { get; private set; }
+        /// <summary>spike（Ctrl+Shift+F9 一次性实验）是否开启。</summary>
+        public static bool SpikeEnabled { get; private set; }
 
         private static bool _installed;
         private static bool _done;          // 实验只跑一次
@@ -100,6 +102,9 @@ namespace ProjectionMod
 
         // 每个族的拦截计数（模拟开始时清零，结束时打进日志；证明钩子真的被 AI 调用到了）
         private static int _hitProj, _hitNpc, _hitDust, _hitGore, _hitSound, _hitText, _hitShake;
+        // Tier 0 新增的 9 个计数组（覆盖 PathPrefetch 27 个钩子点里剩下那 18 个钩子点）
+        private static int _hitLight, _hitCombat, _hitNet, _hitWorld, _hitItem;
+        private static int _hitParticle, _hitChat, _hitBuff, _hitKill;
 
         // 划痕槽位（实体数组最后一格）；-1 = 未启用
         private static int _scratchNpc = -1, _scratchProj = -1, _scratchDust = -1, _scratchGore = -1;
@@ -160,9 +165,14 @@ namespace ProjectionMod
         // ============================ 初始化（按配置注册） ============================
 
         /// <summary>
-        /// 只在配置 enablePathSpike == true 时调用：挂抑制钩子。由 GameHooks 的懒加载在
+        /// 只在配置开启时调用：挂抑制钩子。由 GameHooks 的懒加载在
         /// 游戏真正跑起来后的第一帧调用（和 DrawInterface/PlaceThing 钩子同一时机）。
-        /// 默认关闭时这里什么都不挂，游戏行为与现在完全一致。
+        ///
+        /// 两个开关独立：
+        ///   · <c>enablePathSpike</c>      —— Ctrl+Shift+F9 一次性沙盒实验（第二轮成果，保留）
+        ///   · <c>enableBossPathPredict</c> —— Tier 0 的 Boss 轨迹预测可视化（默认关）
+        /// 任何一个为 true 都要挂同一套抑制钩子（沙盒只有一份）；两个都关时这里什么都不挂，
+        /// 游戏行为与不加这个文件时完全一致。
         /// </summary>
         public static void Init()
         {
@@ -170,45 +180,53 @@ namespace ProjectionMod
             _installed = true;
             try
             {
-                Enabled = ReadConfig();
-                if (!Enabled)
+                SpikeEnabled = ReadConfig(ConfigKey);
+                BossPathEnabled = ReadConfig(BossPathConfigKey);
+                if (!SpikeEnabled && !BossPathEnabled)
                 {
-                    Bootstrap.Log(Tag + "未启用：ProjectionMod.json 里 " + ConfigKey +
-                        " 不是 true（默认关闭，未挂任何钩子；改成 true 并重启游戏后生效）");
+                    Bootstrap.Log(Tag + "未启用：ProjectionMod.json 里 " + ConfigKey + " 与 "
+                        + BossPathConfigKey + " 都不是 true（默认关闭，未挂任何钩子；改成 true 并重启游戏后生效）");
                     return;
                 }
 
                 InstallPatches();
                 Bootstrap.Log(Tag + "已启用：钩子 " + _patched + "/" + _tried +
-                    " 个重载挂载成功");
+                    " 个重载挂载成功（" + ConfigKey + "=" + SpikeEnabled + " "
+                    + BossPathConfigKey + "=" + BossPathEnabled + "）");
                 Bootstrap.Log(Tag + "钩子清单: " + _hookSummary);
-                Bootstrap.Log(Tag + "热键 Ctrl+Shift+F9 触发一次实验（只跑一次；原版 Shift+F9 的"
-                    + "光照切换会在按住 Ctrl 时被压住，避免冲突）");
+
+                if (BossPathEnabled) BossPathInit();
+                if (SpikeEnabled)
+                {
+                    Bootstrap.Log(Tag + "热键 Ctrl+Shift+F9 触发一次实验（只跑一次；原版 Shift+F9 的"
+                        + "光照切换会在按住 Ctrl 时被压住，避免冲突）");
+                }
             }
             catch (Exception e)
             {
-                Enabled = false;
+                SpikeEnabled = false;
+                BossPathEnabled = false;
                 Bootstrap.Log(Tag + "初始化失败（已自动停用，不影响游戏）: " + e.GetType().Name + ": " + e.Message);
             }
         }
 
-        private static bool ReadConfig()
+        private static bool ReadConfig(string key)
         {
             try
             {
                 string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ProjectionMod.json");
                 if (!File.Exists(path))
                 {
-                    Bootstrap.Log(Tag + "找不到 " + path + " → 关闭");
+                    Bootstrap.Log(Tag + "找不到 " + path + " → " + key + " 关闭");
                     return false;
                 }
                 bool v;
-                if (MultiplayerConfig.TryFindBool(File.ReadAllText(path), ConfigKey, out v)) return v;
+                if (MultiplayerConfig.TryFindBool(File.ReadAllText(path), key, out v)) return v;
                 return false;
             }
             catch (Exception e)
             {
-                Bootstrap.Log(Tag + "读配置失败 → 关闭: " + e.Message);
+                Bootstrap.Log(Tag + "读配置 " + key + " 失败 → 关闭: " + e.Message);
                 return false;
             }
         }
@@ -218,7 +236,7 @@ namespace ProjectionMod
         /// <summary>每帧由 Hotkeys.Tick 调用（在 Main.gameMenu 之后）。</summary>
         public static void HotkeyTick()
         {
-            if (!Enabled || _done) return;
+            if (!SpikeEnabled || _done) return;
             try
             {
                 KeyboardState ks = Hotkeys.State;
@@ -1574,6 +1592,107 @@ namespace ProjectionMod
             return false;
         }
 
+        // ---------- Tier 0 补齐：PathPrefetch 27 个钩子点里 spike 原来没拦的 18 个（23 个重载） ----------
+        //
+        // 这些都不是"画蛇添足"：影子 AI 跑起来以后，它们全都会改真实世界或真实玩家状态。
+        //   Projectile.Kill      —— 影子把自己/别人的弹幕杀掉（会改 Main.projectile 的真实条目）
+        //   NPC.PopAllAttached…  —— 拆掉附属弹幕并结算伤害
+        //   Lighting.AddLight ×5 —— 往光照缓冲里加光（视觉副作用，会漏光到真实世界）
+        //   CombatText.NewText×2 —— 战斗文字数字（"1234" 飘字）
+        //   NetMessage.SendData  —— 网络包
+        //   WorldGen.KillTile    —— 真的挖掉方块（最危险的一条）
+        //   WorldGen.PlaceTile   —— 真的放上方块
+        //   ParticleOrchestrator ×4 —— 粒子特效
+        //   ChatHelper ×4        —— 聊天栏/Boss 消息
+        //   Player.AddBuff       —— 给真实玩家上 buff（最危险的一条）
+        //   Item.NewItem ×2      —— 真的掉道具（#27 的重定向：1.4.6.2 没有 NewItem_Inner）
+
+        private static bool Prefix_BlockKillProjectile()
+        {
+            if (!Simulating) return true;
+            _hitKill++;
+            return false;
+        }
+
+        private static bool Prefix_BlockPopAttached()
+        {
+            if (!Simulating) return true;
+            _hitKill++;
+            return false;
+        }
+
+        private static bool Prefix_BlockLight()
+        {
+            if (!Simulating) return true;
+            _hitLight++;
+            return false;
+        }
+
+        /// <summary>CombatText.NewText 返回 int（飘字下标）→ 指到 0，不建任何对象。</summary>
+        private static bool Prefix_BlockCombatText(ref int __result)
+        {
+            if (!Simulating) return true;
+            _hitCombat++;
+            __result = 0;
+            return false;
+        }
+
+        private static bool Prefix_BlockNetMessage()
+        {
+            if (!Simulating) return true;
+            _hitNet++;
+            return false;
+        }
+
+        private static bool Prefix_BlockWorldEdit()
+        {
+            if (!Simulating) return true;
+            _hitWorld++;
+            return false;
+        }
+
+        /// <summary>WorldGen.PlaceTile 返回 bool → 返回 false（"没放成"），世界不动。</summary>
+        private static bool Prefix_BlockPlaceTile(ref bool __result)
+        {
+            if (!Simulating) return true;
+            _hitWorld++;
+            __result = false;
+            return false;
+        }
+
+        private static bool Prefix_BlockParticle()
+        {
+            if (!Simulating) return true;
+            _hitParticle++;
+            return false;
+        }
+
+        private static bool Prefix_BlockChat()
+        {
+            if (!Simulating) return true;
+            _hitChat++;
+            return false;
+        }
+
+        private static bool Prefix_BlockBuff()
+        {
+            if (!Simulating) return true;
+            _hitBuff++;
+            return false;
+        }
+
+        /// <summary>
+        /// Item.NewItem 返回 int（Main.item 的下标）→ 指到划痕 WorldItem 槽（数组最后一格）。
+        /// 1.4.6.2 的 Main.item 是 WorldItem[]，编译引用 1.4.5.8 是 Item[]，所以整段走反射。
+        /// </summary>
+        private static bool Prefix_BlockItemNewItem(ref int __result)
+        {
+            if (!Simulating) return true;
+            _hitItem++;
+            __result = ItemScratchIndex();
+            return false;
+        }
+
         /// <summary>
         /// 原版 Main.DoUpdate_F9_ToggleLighting 响应 Shift+F9（切光照模式）。
         /// 我们的热键 Ctrl+Shift+F9 会顺带触发它，所以按住 Ctrl 时压住原版分支。
@@ -1600,6 +1719,26 @@ namespace ProjectionMod
             return length > 0 ? length - 1 : 0;
         }
 
+        /// <summary>
+        /// Main.item 的划痕下标：优先用 BossPathPredict 准备好的那一格（WorldItem 实例已就位），
+        /// 否则退回"数组最后一格"。Main.item 的元素类型在 1.4.5.8/1.4.6.2 之间变过，只能反射。
+        /// </summary>
+        private static int ItemScratchIndex()
+        {
+            try
+            {
+                if (_scratchItemIndex < 0) SetupItemScratch();   // spike 的 F9 路径没有预先准备，这里自愈
+                if (_scratchItemIndex >= 0) return _scratchItemIndex;
+                if (_fMainItem == null)
+                    _fMainItem = typeof(Main).GetField("item", BindingFlags.Public | BindingFlags.Static);
+                if (_fMainItem == null) return 0;
+                Array arr = _fMainItem.GetValue(null) as Array;
+                if (arr != null && arr.Length > 0) return arr.Length - 1;
+            }
+            catch { }
+            return 0;
+        }
+
         // ============================ 挂载 ============================
 
         private static void InstallPatches()
@@ -1623,6 +1762,48 @@ namespace ProjectionMod
             Type cms = typeof(Main).Assembly.GetType(
                 "Terraria.Graphics.CameraModifiers.CameraModifierStack", false);
             PatchGroup(cms, "Add", "Prefix_BlockShake", "CameraModifierStack.Add", false);
+
+            // ================= Tier 0：补齐 27 个钩子点里剩下的 18 个（23 个重载；18 → 41）=================
+            // 编号对应 notes/pathprefetch-port-analysis.md 第 6 节的 27 项清单。
+            PatchGroup(typeof(Projectile), "Kill", "Prefix_BlockKillProjectile",
+                "#2 Projectile.Kill", true);
+            PatchGroup(typeof(NPC), "PopAllAttachedProjectilesAndTakeDamageForThem", "Prefix_BlockPopAttached",
+                "#4 NPC.PopAllAttachedProjectiles", true);
+            PatchGroup(typeof(Lighting), "AddLight", "Prefix_BlockLight",
+                "#9/#10 Lighting.AddLight(含 3 个 Vector2 重载)", true);
+            PatchGroup(typeof(CombatText), "NewText", "Prefix_BlockCombatText",
+                "#11 CombatText.NewText(含 int 重载)", true);
+            PatchGroup(typeof(NetMessage), "SendData", "Prefix_BlockNetMessage",
+                "#14 NetMessage.SendData", true);
+            PatchGroup(typeof(WorldGen), "KillTile", "Prefix_BlockWorldEdit",
+                "#15 WorldGen.KillTile", true);
+            PatchGroup(typeof(WorldGen), "PlaceTile", "Prefix_BlockPlaceTile",
+                "#16 WorldGen.PlaceTile", true);
+
+            // 粒子编排：类型在 1.4.6.2 是 Terraria.GameContent.Drawing.ParticleOrchestrator
+            Type po = typeof(Main).Assembly.GetType(
+                "Terraria.GameContent.Drawing.ParticleOrchestrator", false);
+            PatchGroup(po, "RequestParticleSpawn", "Prefix_BlockParticle",
+                "#18 ParticleOrchestrator.RequestParticleSpawn", true);
+            PatchGroup(po, "SpawnParticlesDirect", "Prefix_BlockParticle",
+                "#19 ParticleOrchestrator.SpawnParticlesDirect", true);
+            PatchGroup(po, "BroadcastParticleSpawn", "Prefix_BlockParticle",
+                "#20 ParticleOrchestrator.BroadcastParticleSpawn", true);
+            PatchGroup(po, "BroadcastOrRequestParticleSpawn", "Prefix_BlockParticle",
+                "#21 ParticleOrchestrator.BroadcastOrRequestParticleSpawn", true);
+
+            Type chat = typeof(Main).Assembly.GetType("Terraria.Chat.ChatHelper", false);
+            PatchGroup(chat, "DisplayMessage", "Prefix_BlockChat", "#22 ChatHelper.DisplayMessage", true);
+            PatchGroup(chat, "BroadcastChatMessageAs", "Prefix_BlockChat",
+                "#23 ChatHelper.BroadcastChatMessageAs", true);
+            PatchGroup(chat, "SendChatMessageToClientAs", "Prefix_BlockChat",
+                "#24 ChatHelper.SendChatMessageToClientAs", true);
+            PatchGroup(chat, "DisplayMessageOnClient", "Prefix_BlockChat",
+                "#25 ChatHelper.DisplayMessageOnClient", true);
+
+            PatchGroup(typeof(Player), "AddBuff", "Prefix_BlockBuff", "#26 Player.AddBuff", true);
+            // #27：1.4.6.2 没有 Item.NewItem_Inner，改拦 Item.NewItem 的两个重载
+            PatchGroup(typeof(Item), "NewItem", "Prefix_BlockItemNewItem", "#27 Item.NewItem(重定向)", true);
 
             // 原版 Shift+F9 光照切换：只在按住 Ctrl 时压住（见 Prefix_F9Gate 注释）
             MethodInfo f9 = typeof(Main).GetMethod("DoUpdate_F9_ToggleLighting",

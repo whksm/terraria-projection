@@ -261,6 +261,10 @@ tML 的 `On_Xxx.Yyy` 会替我们生成 `orig_...` 委托，参数表一个不�
 
 ## 6. 27 个 `On_*` 钩子 → 原版 1.4.6.2 签名
 
+> **2026-12-14 更新（Tier 0 已落地）**：下表 27 个钩子点**已经全部覆盖**，共 **41 个重载**
+> （18 → 41，新增 23 个；含 PathPrefetch 自己漏的 3 处），逐项状态与"补不上的如实记录"见
+> [`boss-path-predict.md`](boss-path-predict.md) §3。下表"我方状态"一列记录的是 Tier 0 之前的状态。
+
 注册在 `Core/ShadowSimGuard.cs` 第 184–210 行（**正好 27 行**），回调在第 947–1450 行（504 行）。
 下表"1.4.6.2 实测签名"是用 Mono.Cecil 从 `D:\steam\steamapps\common\Terraria\Terraria.exe` 读出来的。
 "我方状态"对照 [`tool/src/PathSpike.cs`](tool/src/PathSpike.cs) 的 `InstallPatches()`（18 个重载 / 11 组）。

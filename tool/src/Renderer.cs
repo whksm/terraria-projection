@@ -828,6 +828,22 @@ namespace ProjectionMod
             y1 = (int)Math.Floor(bottom / 16f) + CullMarginTiles;
         }
 
+        /// <summary>
+        /// 给 Boss 轨迹线用的**同一个**可见图格范围（BossPathPredict 的屏幕外裁剪）。
+        /// ★ 故意只做转发、不复制公式：两处裁剪必须出自同一个函数，
+        ///   否则又会像上次那样出现“右/下边缘被白裁”的坐标系不一致 bug。
+        /// </summary>
+        internal static void BossPathCullRect(out int x0, out int y0, out int x1, out int y1)
+        {
+            ComputeCullRect(out x0, out y0, out x1, out y1);
+        }
+
+        /// <summary>给 Boss 轨迹线用的 1px 贴图（和投影绘制是同一张，省一次纹理创建）。</summary>
+        internal static Texture2D BossPathPixel(SpriteBatch sb)
+        {
+            return Pixel(sb);
+        }
+
         // —— 边缘裁剪取证日志（限频：相机/分辨率变了才打，另有 60 秒兜底）——
         private static int _cullDiagVw = -1, _cullDiagVh = -1;
         private static float _cullDiagZoom = -1f, _cullDiagTx, _cullDiagTy;

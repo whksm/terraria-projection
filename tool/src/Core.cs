@@ -25,6 +25,8 @@ namespace ProjectionMod
             Heartbeat(now);
             AnchorTick();
             Hotkeys.Tick();
+            // Boss 轨迹预测（Tier 0，默认关闭）：内部 15 Hz 节流；关着时每帧只花一次 bool 判断
+            PathSpike.BossPathTick();
             BpPicker.Tick();
             Selector.Tick();
             MoveTick();
