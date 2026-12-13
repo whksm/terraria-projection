@@ -216,6 +216,7 @@ CameraModifierStack.Add 1/1; Main.DoUpdate_F9_ToggleLighting 1/1;
 | 新产物 | `tool\build\obj-out\ProjectionMod.dll`（169,472 字节，SHA256 `E66596C4B76AF266257AC9A32500C6B4833916E5BEFE1ED41FB4BF8D8895E04E`），已同步 `tool\` 与 `release\` |
 | **部署没做成** | 部署时游戏正在运行（Terraria PID 9864，日志刚写过）——DLL 被进程锁住，`Copy-Item` 会失败。**跑一条命令即可**： |
 | 部署命令 | `pwsh -NoProfile -File tool\build.ps1 -Deploy -BackupTag bosspath`（游戏必须已退出；脚本会自己再备份一份并校验） |
+| 备注 | csc 会在 PE 头写时间戳，**每次重新编译 SHA256 都会变**；本文档里的 SHA256 对应提交进仓库的那份 `release/ProjectionMod.dll`。上面那条部署命令会重新编一次（源码一致，行为一致，哈希不同属正常） |
 | 回滚 | `Copy-Item 'D:\steam\steamapps\common\Terraria\ProjectionMod.dll.bak-bosspath-001131' 'D:\steam\steamapps\common\Terraria\ProjectionMod.dll' -Force` |
 
 ---
