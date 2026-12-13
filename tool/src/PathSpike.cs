@@ -5,6 +5,22 @@
 //   **真实 NPC.AI()** → 让世界状态零副作用。
 //   参照 tModLoader 的 PathPrefetch（27 个 On_* 钩子 + Main.rand 快照）。
 //
+// 第一轮（已验证）：钩子 18/18、60 tick 真实 AI、世界零副作用；但**轨迹退化**——
+//   白天 Main.IsItDay() 返回 true，EoC 的 aiStyle==4 分支只做
+//   `velocity.Y -= 0.04f; EncourageDespawn(10); return;`（离场），ai[] 全程 0，
+//   60 tick 只位移 4.6 格。第一轮日志与反编译逐行对得上。
+//
+// 第二轮（本文件）把实验从「能跑」推进到「跑得对」：
+//   A) 有意义的模拟条件：快照并临时改写 Main.dayTime=false / Main.time=0（午夜）→
+//      EoC 进攻击分支；影子放到玩家附近 40~60 格；每 tick 把 target 钉回 Main.myPlayer；
+//      跑 60 tick，记 pos/vel/ai[]；**finally** 还原 Main.dayTime/Main.time，并重新校验
+//      世界零副作用（tile 哈希 / 玩家 HP / projectile·npc·dust·gore 活动数 / Main.rand）。
+//   B) 确定性：同一份 Main.rand 快照把 60 tick 连跑两遍，逐 tick **逐比特**比较
+//      pos/vel/ai/rotation；再用一份「前进过若干次」的 rand 快照跑第三遍，观察轨迹差异
+//      与随机数末态。两遍不一致 = 沙盒存在未受控全局状态 = 直接否定「1:1 预测」前提。
+//   C) 合理性（代替实战对比）：是否朝玩家靠近 / 最大速度是否在 (1,60) / ai[] 是否不再
+//      全 0 / 有没有「瞬移」（AI 单 tick 挪 >64px 而速度不大）。
+//
 // 启用方式（缺省 false，不写就是关）：
 //   ProjectionMod.json 里加一行  "enablePathSpike": true   然后重启游戏。
 //   启用后热键 Ctrl+Shift+F9 **只触发一次**（本会话内再按无效）。
@@ -22,7 +38,10 @@
 //   4) 除了钩子，"新建实体" 还有一层**兜底**：模拟前记录 npc/projectile/dust/gore 的 active 快照，
 //      还原后把"新变 active"的一律灭掉并计数（比"按最大索引之后清理"更严密，索引不连续也覆盖）。
 //   5) Main.rand 的 UnifiedRandom 内部状态（private uint inext + private int[56] SeedArray）
-//      用反射快照/还原；还原后再读一次做校验。
+//      用反射快照/还原；还原后再读一次做校验。每一遍模拟开始前都把 rand 重新注入同一份快照，
+//      这样「两遍是否逐比特一致」才是干净的比较。
+//   6) Main.dayTime/Main.time 只在**同一帧内**临时改写，runs 结束立刻在 finally 里还原并读回校验；
+//      不会渲染到屏幕上，也不影响下一次 Main.Update。
 //
 // 兼容 .NET Framework 4.0（C# 5 语法）。
 
@@ -46,14 +65,22 @@ namespace ProjectionMod
         /// <summary>ProjectionMod.json 里的开关键（缺省 / 非法值 = 关闭）。</summary>
         public const string ConfigKey = "enablePathSpike";
 
-        /// <summary>影子模拟的 tick 数。</summary>
+        /// <summary>每遍模拟的 tick 数。</summary>
         private const int SimTicks = 60;
 
-        /// <summary>日志里打印前多少个位置。</summary>
-        private const int TraceTicks = 10;
+        /// <summary>轨迹日志采样间隔（t0、每 5 tick、最后一 tick）。</summary>
+        private const int TraceEvery = 5;
 
         /// <summary>影子 NPC 类型：4 = 克苏鲁之眼（Eye of Cthulhu，aiStyle 4）。</summary>
         private const int ShadowType = 4;
+
+        /// <summary>影子离玩家的目标距离（格，1 格 = 16 px）。</summary>
+        private const int ShadowTiles = 50;
+        private const int ShadowTilesMin = 40;
+        private const int ShadowTilesMax = 60;
+
+        /// <summary>第三遍用的 rand 快照 = 第一份快照「前进」这么多次后拍下来。</summary>
+        private const int RandDriftDraws = 137;
 
         private const string Tag = "[PathSpike] ";
 
@@ -86,6 +113,49 @@ namespace ProjectionMod
         // Main.rand 反射字段
         private static FieldInfo _fInext, _fSeed;
         private static bool _randFieldsChecked;
+
+        // ============================ 一遍模拟的结果 ============================
+
+        /// <summary>一遍 60 tick 的完整记录（供 A/B/C 三个检验使用）。</summary>
+        private sealed class SimRun
+        {
+            public string Name;
+            public int Ticks;
+            public string Error;
+            public bool WentInactive;
+            public int InactiveTick = -1;
+
+            public Vector2 Start, End;
+            public Vector2[] Pos = new Vector2[SimTicks];   // 第 t tick 开始时的位置（AI 调用前）
+            public Vector2[] Vel = new Vector2[SimTicks];   // 第 t tick AI() 之后的 velocity
+            public float[] Ai0 = new float[SimTicks];
+            public float[] Ai1 = new float[SimTicks];
+            public float[] Ai2 = new float[SimTicks];
+            public float[] Ai3 = new float[SimTicks];
+            public float[] Rot = new float[SimTicks];
+            public float[] Dist = new float[SimTicks];      // 第 t tick 记录时到玩家的像素距离
+
+            public float AiInitial0, AiInitial1, AiInitial2, AiInitial3;
+
+            public float MaxSpeed;
+            public int MaxSpeedTick = -1;
+            public int NanTicks;
+            public int TeleportTicks;
+            public int LastTeleportTick = -1;
+
+            public float DotSum;
+            public int DotSamples;
+
+            public float InitialDist;
+            public float FinalDist;
+            public int TargetRewrites;
+
+            public uint RandInextStart, RandInextEnd;
+            public int[] RandSeedStart, RandSeedEnd;
+            public bool HaveRandEnd;
+
+            public int HitsProj, HitsNpc, HitsDust, HitsGore, HitsSound, HitsText, HitsShake;
+        }
 
         // ============================ 初始化（按配置注册） ============================
 
@@ -173,7 +243,7 @@ namespace ProjectionMod
             DateTime t0 = DateTime.UtcNow;
             try
             {
-                Bootstrap.Log(Tag + "===== 影子 AI 沙盒实验开始（一次性 spike）=====");
+                Bootstrap.Log(Tag + "===== 影子 AI 沙盒实验（第二轮：预测质量检验）=====");
 
                 string why;
                 if (!Precheck(out why))
@@ -190,9 +260,10 @@ namespace ProjectionMod
                 int ptileX = (int)(pl.Center.X / 16f);
                 int ptileY = (int)(pl.Center.Y / 16f);
                 Bootstrap.Log(Tag + string.Format(
-                    "前置: 世界中=是 单人=是(netMode={0}, dedServ={1}) 玩家#{2} 位置格=({3},{4}) HP={5}/{6} 时间={7}",
+                    "前置: 世界中=是 单人=是(netMode={0}, dedServ={1}) 玩家#{2} 位置格=({3},{4}) HP={5}/{6}"
+                    + " 游戏时间 dayTime={7} time={8:F0}",
                     Main.netMode, Main.dedServ, Main.myPlayer, ptileX, ptileY,
-                    pl.statLife, pl.statLifeMax, Main.dayTime ? "白天(EoC 会走离场分支)" : "夜晚"));
+                    pl.statLife, pl.statLifeMax, Main.dayTime, Main.time));
 
                 // ---------------- 1) 基线 ----------------
                 int baseProj = CountProjectiles();
@@ -212,13 +283,12 @@ namespace ProjectionMod
                     px1 - px0 + 1, py1 - py0 + 1, px0, py0, px1, py1,
                     baseHashPlayer.ToString("X16", CultureInfo.InvariantCulture)));
 
-                // ---------------- 2) Main.rand 快照 ----------------
+                // ---------------- 2) Main.rand 快照（第一份，S1） ----------------
                 uint randInext;
                 int[] randSeed;
                 bool randSnapOk = SnapshotRand(out randInext, out randSeed);
                 if (randSnapOk)
-                    Bootstrap.Log(Tag + string.Format("Main.rand: 快照成功 inext={0} seedHash=0x{1}",
-                        randInext, SeedHash(randSeed).ToString("X16", CultureInfo.InvariantCulture)));
+                    Bootstrap.Log(Tag + "Main.rand: 快照 S1 成功 " + RandTag(randInext, randSeed));
                 else
                     Bootstrap.Log(Tag + "Main.rand: 快照失败（UnifiedRandom 内部字段拍不到，无法还原/校验）");
 
@@ -246,112 +316,89 @@ namespace ProjectionMod
                 }
 
                 NPC savedSlotNpc = Main.npc[slot];
-                NPC shadow = null;
-                int ticksRun = 0;
+
+                // ---------------- 5) 选影子落点（玩家附近 40~60 格）----------------
+                NPC template = new NPC();
+                template.SetDefaults(ShadowType, default(NPCSpawnParams));
+                Vector2 startPos = PickShadowPosition(pl, template, ptileX, ptileY);
+                float startDistTiles = Vector2.Distance(
+                    ShadowCenter(startPos, template.width, template.height), pl.Center) / 16f;
+                Bootstrap.Log(Tag + string.Format(
+                    "影子: NPC#{0}(克苏鲁之眼) 槽位={1} 落点=({2:F0},{3:F0}) 距玩家={4:F1} 格"
+                    + "（要求 {5}~{6} 格）aiStyle={7} life={8}/{9} 世界 {10}x{11}",
+                    ShadowType, slot, startPos.X, startPos.Y, startDistTiles,
+                    ShadowTilesMin, ShadowTilesMax, template.aiStyle, template.life, template.lifeMax,
+                    Main.maxTilesX, Main.maxTilesY));
+
+                int stx = (int)(ShadowCenter(startPos, template.width, template.height).X / 16f);
+                int sty = (int)(ShadowCenter(startPos, template.width, template.height).Y / 16f);
+                int shadowRegionX0, shadowRegionY0, shadowRegionX1, shadowRegionY1;
+                RegionBounds(stx, sty, 48, 48, out shadowRegionX0, out shadowRegionY0,
+                    out shadowRegionX1, out shadowRegionY1);
+                ulong baseHashShadow = HashTiles(shadowRegionX0, shadowRegionY0, shadowRegionX1, shadowRegionY1);
+                Bootstrap.Log(Tag + string.Format(
+                    "影子周围 {0}x{1} 格 ({2},{3})-({4},{5}) tile哈希=0x{6}",
+                    shadowRegionX1 - shadowRegionX0 + 1, shadowRegionY1 - shadowRegionY0 + 1,
+                    shadowRegionX0, shadowRegionY0, shadowRegionX1, shadowRegionY1,
+                    baseHashShadow.ToString("X16", CultureInfo.InvariantCulture)));
+
+                // ---------------- 6) 夜间改写（快照 + 临时改写）----------------
+                bool savedDay = Main.dayTime;
+                double savedTime = Main.time;
+                bool dayApplied = false;
+                bool dayRewriteAttempted = false;
+                string dayErr = null;
+                try
+                {
+                    dayRewriteAttempted = true;
+                    Main.dayTime = false;
+                    Main.time = 0.0;
+                    dayApplied = (Main.dayTime == false) && (Main.time == 0.0);
+                    if (!dayApplied) dayErr = "写入后读回不一致（dayTime=" + Main.dayTime
+                        + " time=" + Main.time.ToString("F0", CultureInfo.InvariantCulture) + "）";
+                }
+                catch (Exception ex)
+                {
+                    dayErr = ex.GetType().Name + ": " + ex.Message;
+                }
+
+                _hitProj = _hitNpc = _hitDust = _hitGore = _hitSound = _hitText = _hitShake = 0;
+
+                // ---------------- 7) 三遍模拟（A/B 同快照，C 另一份快照）----------------
+                SimRun runA = null, runB = null, runC = null;
+                uint randInext2 = 0;
+                int[] randSeed2 = null;
+                bool rand2Ok = false;
                 string simError = null;
-                int nanTicks = 0;
-                Vector2 traceStart = Vector2.Zero, traceEnd = Vector2.Zero;
-                float maxSpeed = 0f;
+                bool simSkipped = !randSnapOk || !dayApplied;
+                string skipWhy = !randSnapOk ? "Main.rand 快照失败" : (!dayApplied ? "Main.dayTime/time 改写失败" : null);
 
                 bool randRestored = false;
                 bool slotsRestored = false;
                 int cleanedNpc = 0, cleanedProj = 0, cleanedDust = 0, cleanedGore = 0;
-                int shadowRegionX0 = 0, shadowRegionY0 = 0, shadowRegionX1 = -1, shadowRegionY1 = -1;
-                ulong baseHashShadow = 0;
-                bool haveShadowHash = false;
-
-                _hitProj = _hitNpc = _hitDust = _hitGore = _hitSound = _hitText = _hitShake = 0;
+                bool dayRestored = false, timeRestored = false;
 
                 try
                 {
-                    // ---------------- 5) 造影子 ----------------
-                    shadow = new NPC();
-                    shadow.SetDefaults(ShadowType, default(NPCSpawnParams));
-
-                    Vector2 pos = PickShadowPosition(pl, shadow, ptileX, ptileY);
-                    shadow.active = true;
-                    shadow.whoAmI = slot;
-                    shadow.position = pos;
-                    shadow.oldPosition = pos;
-                    shadow.velocity = Vector2.Zero;
-                    shadow.target = -1;
-                    shadow.netUpdate = false;
-                    Main.npc[slot] = shadow;
-
-                    float distTiles = Vector2.Distance(shadow.Center, pl.Center) / 16f;
-                    Bootstrap.Log(Tag + string.Format(
-                        "影子: NPC#{0}(克苏鲁之眼) 槽位={1} 格坐标=({2},{3}) 距玩家={4:F1} 格"
-                        + " (目标≥3000；世界 {5}x{6}，越界会被钳制) aiStyle={7} life={8}/{9}",
-                        ShadowType, slot, (int)(shadow.Center.X / 16f), (int)(shadow.Center.Y / 16f),
-                        distTiles, Main.maxTilesX, Main.maxTilesY, shadow.aiStyle, shadow.life, shadow.lifeMax));
-
-                    // 影子周围小区域哈希（基线；AI 只读世界，正常不会变）
-                    int stx = (int)(shadow.Center.X / 16f), sty = (int)(shadow.Center.Y / 16f);
-                    RegionBounds(stx, sty, 48, 48, out shadowRegionX0, out shadowRegionY0,
-                        out shadowRegionX1, out shadowRegionY1);
-                    baseHashShadow = HashTiles(shadowRegionX0, shadowRegionY0, shadowRegionX1, shadowRegionY1);
-                    haveShadowHash = true;
-                    Bootstrap.Log(Tag + string.Format(
-                        "影子周围 {0}x{1} 格 ({2},{3})-({4},{5}) tile哈希=0x{6}",
-                        shadowRegionX1 - shadowRegionX0 + 1, shadowRegionY1 - shadowRegionY0 + 1,
-                        shadowRegionX0, shadowRegionY0, shadowRegionX1, shadowRegionY1,
-                        baseHashShadow.ToString("X16", CultureInfo.InvariantCulture)));
-
-                    // ---------------- 6) 跑 60 tick ----------------
-                    Bootstrap.Log(Tag + "模拟开始: 60 tick，每 tick 调 真实 NPC.AI()，"
-                        + "随后按原版 noTileCollide 分支做 position += velocity（让轨迹可读，不做 tile 碰撞）");
-                    traceStart = shadow.position;
-                    maxSpeed = 0f;
-
-                    Simulating = true;
-                    try
+                    if (!simSkipped)
                     {
-                        for (int t = 0; t < SimTicks; t++)
+                        Bootstrap.Log(Tag + string.Format(
+                            "模拟: 夜间攻击分支（Main.dayTime=True→False, Main.time={0:F0}→0 午夜）；"
+                            + "影子距玩家 {1:F1} 格；每 tick 把 target 钉回玩家#{2}；共 3 遍 × {3} tick",
+                            savedTime, startDistTiles, Main.myPlayer, SimTicks));
+
+                        runA = RunSim("run#1", slot, pl, startPos, randInext, randSeed);
+                        runB = RunSim("run#2", slot, pl, startPos, randInext, randSeed);
+
+                        // 第二份快照 S2：还原 S1 → 前进 RandDriftDraws 次 → 拍下来
+                        if (RestoreRand(randInext, randSeed))
                         {
-                            try
-                            {
-                                shadow.AI();
-                            }
-                            catch (Exception ex)
-                            {
-                                simError = "第 " + t + " tick 的 AI() 抛异常: "
-                                    + ex.GetType().Name + ": " + ex.Message;
-                                break;
-                            }
-                            ticksRun++;
-
-                            if (!shadow.active)
-                            {
-                                Bootstrap.Log(Tag + "影子被 AI 置为 inactive（走了离场/死亡分支），第 "
-                                    + t + " tick 提前结束模拟");
-                                break;
-                            }
-
-                            if (float.IsNaN(shadow.position.X) || float.IsNaN(shadow.position.Y) ||
-                                float.IsInfinity(shadow.position.X) || float.IsInfinity(shadow.position.Y))
-                                nanTicks++;
-
-                            float sp = shadow.velocity.Length();
-                            if (sp > maxSpeed) maxSpeed = sp;
-
-                            if (t < TraceTicks)
-                            {
-                                Bootstrap.Log(Tag + string.Format(
-                                    "轨迹 t{0}: pos=({1:F1},{2:F1}) vel=({3:F2},{4:F2}) ai=[{5:F2},{6:F2},{7:F2},{8:F2}]",
-                                    t, shadow.position.X, shadow.position.Y,
-                                    shadow.velocity.X, shadow.velocity.Y,
-                                    shadow.ai[0], shadow.ai[1], shadow.ai[2], shadow.ai[3]));
-                            }
-
-                            shadow.oldPosition = shadow.position;
-                            shadow.position += shadow.velocity;
+                            for (int i = 0; i < RandDriftDraws; i++) Main.rand.Next();
+                            rand2Ok = SnapshotRand(out randInext2, out randSeed2);
                         }
+                        if (rand2Ok)
+                            runC = RunSim("run#3", slot, pl, startPos, randInext2, randSeed2);
                     }
-                    finally
-                    {
-                        Simulating = false;   // ★ 先落旗，下面的还原逻辑不受任何钩子影响
-                    }
-                    traceEnd = shadow.position;
                 }
                 catch (Exception ex)
                 {
@@ -361,16 +408,30 @@ namespace ProjectionMod
                 {
                     Simulating = false;
 
-                    // ---------------- 7) 还原 ----------------
+                    // ---------------- 8) 还原 ----------------
+                    // 先还原时间：任何后续操作（包括 tile 哈希）都在原版时间下进行
+                    try
+                    {
+                        if (dayRewriteAttempted)
+                        {
+                            Main.dayTime = savedDay;
+                            Main.time = savedTime;
+                        }
+                        dayRestored = (Main.dayTime == savedDay);
+                        timeRestored = (Main.time == savedTime);
+                    }
+                    catch (Exception ex)
+                    {
+                        Bootstrap.Log(Tag + "还原: Main.dayTime/time 还原异常: " + ex.Message);
+                    }
+
                     randRestored = RestoreRand(randInext, randSeed);
-                    Bootstrap.Log(Tag + "还原: Main.rand=" + (randRestored ? "已还原" : "还原失败"));
                     if (randRestored && randSnapOk)
                     {
                         uint nowInext;
                         int[] nowSeed;
                         bool ok = SnapshotRand(out nowInext, out nowSeed);
                         bool same = ok && nowInext == randInext && SeedEqual(nowSeed, randSeed);
-                        Bootstrap.Log(Tag + "还原: Main.rand 状态校验=" + (same ? "一致" : "不一致"));
                         if (!same) randRestored = false;
                     }
 
@@ -396,89 +457,294 @@ namespace ProjectionMod
                         cleanedNpc, cleanedProj, cleanedDust, cleanedGore));
                 }
 
-                // ---------------- 8) 对比 ----------------
+                // ---------------- 9) 世界状态对比（安全底线）----------------
                 int nowProj = CountProjectiles();
                 int nowNpc = CountNpcs();
                 int nowDust = CountDusts();
                 int nowGore = CountGores();
                 int nowHp = pl.statLife;
-
                 ulong nowHashPlayer = HashTiles(px0, py0, px1, py1);
-                ulong nowHashShadow = haveShadowHash
-                    ? HashTiles(shadowRegionX0, shadowRegionY0, shadowRegionX1, shadowRegionY1) : 0;
+                ulong nowHashShadow = HashTiles(shadowRegionX0, shadowRegionY0, shadowRegionX1, shadowRegionY1);
 
-                List<string> fails = new List<string>();
+                // ======================= 检验 A =======================
+                List<string> failsA = new List<string>();
+                Bootstrap.Log(Tag + "--- 检验 A：有意义的模拟条件（夜间 + 玩家附近 + target 钉住）+ finally 还原 ---");
 
-                DiffInt(fails, "projectile 活动数", baseProj, nowProj);
-                DiffInt(fails, "npc 活动数", baseNpc, nowNpc);
-                DiffInt(fails, "dust 活动数", baseDust, nowDust);
-                DiffInt(fails, "gore 活动数", baseGore, nowGore);
-
-                if (baseHashPlayer != nowHashPlayer)
+                if (!dayRewriteAttempted)
+                    Bootstrap.Log(Tag + "A: 未改写 Main.dayTime（前置未满足）");
+                else if (!dayApplied)
                 {
-                    fails.Add("玩家周围 tile 哈希 0x" + baseHashPlayer.ToString("X16", CultureInfo.InvariantCulture)
-                        + "→0x" + nowHashPlayer.ToString("X16", CultureInfo.InvariantCulture));
-                    Bootstrap.Log(Tag + "对比: 玩家周围 tile 哈希 不一致 ✗");
+                    failsA.Add("Main.dayTime/time 改写失败: " + (dayErr == null ? "未知" : dayErr));
+                    Bootstrap.Log(Tag + "A: 时间改写 失败 → 放弃夜间改写路线: " + (dayErr == null ? "未知" : dayErr));
                 }
-                else Bootstrap.Log(Tag + "对比: 玩家周围 tile 哈希 一致 ✓");
+                else
+                    Bootstrap.Log(Tag + "A: 时间改写 Main.dayTime=True→False  Main.time="
+                        + savedTime.ToString("F0", CultureInfo.InvariantCulture) + "→0（午夜）→ 已生效"
+                        + "（Main.IsItDay() 只取决于 dayTime，EoC 因此走攻击分支）");
 
-                if (haveShadowHash)
-                {
-                    if (baseHashShadow != nowHashShadow)
-                    {
-                        fails.Add("影子周围 tile 哈希 0x" + baseHashShadow.ToString("X16", CultureInfo.InvariantCulture)
-                            + "→0x" + nowHashShadow.ToString("X16", CultureInfo.InvariantCulture));
-                        Bootstrap.Log(Tag + "对比: 影子周围 tile 哈希 不一致 ✗");
-                    }
-                    else Bootstrap.Log(Tag + "对比: 影子周围 tile 哈希 一致 ✓（0x"
-                        + nowHashShadow.ToString("X16", CultureInfo.InvariantCulture) + "）");
-                }
-
-                if (!randSnapOk) fails.Add("Main.rand 快照失败，无法还原/校验");
-                else if (!randRestored) fails.Add("Main.rand 状态未还原");
-
-                if (nowHp != baseHp)
-                {
-                    fails.Add("玩家 HP " + baseHp + "→" + nowHp + "（已还原）");
-                    try { pl.statLife = baseHp; } catch { }
-                    Bootstrap.Log(Tag + "对比: 玩家 HP 变化 " + baseHp + "→" + nowHp + "（已写回原值）✗");
-                }
-                else Bootstrap.Log(Tag + "对比: 玩家 HP 未变 ✓");
-
-                if (simError != null) fails.Add("模拟异常: " + simError);
-                if (nanTicks > 0) fails.Add("轨迹出现 NaN/Inf " + nanTicks + " 次");
-
-                Bootstrap.Log(Tag + string.Format(
-                    "对比汇总: projectile {0}→{1} | npc {2}→{3} | dust {4}→{5} | gore {6}→{7} | HP {8}→{9} | rand {10}",
-                    baseProj, nowProj, baseNpc, nowNpc, baseDust, nowDust, baseGore, nowGore,
-                    baseHp, nowHp, randSnapOk ? (randRestored ? "已还原" : "未还原") : "快照失败"));
-
-                Bootstrap.Log(Tag + string.Format(
-                    "轨迹统计: tick={0}/{1} 起点=({2:F1},{3:F1}) 终点=({4:F1},{5:F1}) 总位移={6:F1} 格 最大速度={7:F2}",
-                    ticksRun, SimTicks, traceStart.X, traceStart.Y, traceEnd.X, traceEnd.Y,
-                    (traceEnd - traceStart).Length() / 16f, maxSpeed));
-                Bootstrap.Log(Tag + string.Format(
-                    "拦截计数: NewProjectile={0} NewNPC={1} Dust={2} Gore={3} 音效={4} 文本={5} 震动={6}",
-                    _hitProj, _hitNpc, _hitDust, _hitGore, _hitSound, _hitText, _hitShake));
-
-                if (simError != null) Bootstrap.Log(Tag + "模拟异常: " + simError);
-
-                if (fails.Count == 0)
-                {
+                if (startDistTiles < ShadowTilesMin || startDistTiles > ShadowTilesMax)
                     Bootstrap.Log(Tag + string.Format(
-                        "结论: PASS（{0} tick 真实 AI，世界零副作用；耗时 {1} ms）",
-                        ticksRun, (int)(DateTime.UtcNow - t0).TotalMilliseconds));
+                        "A: 注意 影子距玩家 {0:F1} 格，不在 {1}~{2} 格目标区间内（世界边界钳制）",
+                        startDistTiles, ShadowTilesMin, ShadowTilesMax));
+                else
+                    Bootstrap.Log(Tag + string.Format(
+                        "A: 影子距玩家 {0:F1} 格（在 {1}~{2} 格目标区间内）", startDistTiles,
+                        ShadowTilesMin, ShadowTilesMax));
+
+                if (runA == null)
+                {
+                    failsA.Add("没有跑成（" + (simError != null ? simError : (skipWhy != null ? skipWhy : "未知原因")) + "）");
+                    Bootstrap.Log(Tag + "A: 模拟未执行（" + (simError != null ? simError : skipWhy) + "）");
                 }
                 else
                 {
-                    string s = "";
-                    for (int i = 0; i < fails.Count; i++)
-                    {
-                        if (i > 0) s += "；";
-                        s += fails[i];
-                    }
                     Bootstrap.Log(Tag + string.Format(
-                        "结论: FAIL（失败项: {0}；耗时 {1} ms）", s, (int)(DateTime.UtcNow - t0).TotalMilliseconds));
+                        "A: run#1 target=玩家#{0}；AI 内部改写 target 被钉回 {1} 次；tick={2}/{3}{4}",
+                        Main.myPlayer, runA.TargetRewrites, runA.Ticks, SimTicks,
+                        runA.Error == null ? "" : "；异常: " + runA.Error));
+                    if (runA.Error != null) failsA.Add("AI 异常: " + runA.Error);
+                    if (runA.Ticks < SimTicks) failsA.Add("只跑了 " + runA.Ticks + "/" + SimTicks + " tick");
+                    if (runA.NanTicks > 0) failsA.Add("轨迹出现 NaN/Inf " + runA.NanTicks + " 次");
+                    if (runA.WentInactive)
+                        failsA.Add("影子在第 " + runA.InactiveTick + " tick 被 AI 置为 inactive（走了离场/死亡分支）");
+
+                    LogTrace(runA);
+                    Bootstrap.Log(Tag + string.Format(
+                        "A: run#1 拦截计数 NewProjectile={0} NewNPC={1} Dust={2} Gore={3} 音效={4} 文本={5} 震动={6}",
+                        runA.HitsProj, runA.HitsNpc, runA.HitsDust, runA.HitsGore,
+                        runA.HitsSound, runA.HitsText, runA.HitsShake));
+                }
+
+                // 时间还原
+                if (!dayRestored) failsA.Add("Main.dayTime 未还原（现在是 " + Main.dayTime + "，基线 " + savedDay + "）");
+                if (!timeRestored) failsA.Add("Main.time 未还原（现在是 "
+                    + Main.time.ToString("F0", CultureInfo.InvariantCulture) + "，基线 "
+                    + savedTime.ToString("F0", CultureInfo.InvariantCulture) + "）");
+                Bootstrap.Log(Tag + string.Format(
+                    "A: 还原 Main.dayTime={0}（{1}→{2}）  Main.time={3}（{4:F0}→{5:F0}）",
+                    dayRestored && timeRestored ? "已还原" : "还原失败",
+                    savedDay, Main.dayTime, timeRestored ? "已还原" : "失败", savedTime,
+                    Main.time));
+
+                // 世界零副作用（FAIL 即整体 FAIL）
+                List<string> worldFails = new List<string>();
+                DiffInt(worldFails, "projectile 活动数", baseProj, nowProj);
+                DiffInt(worldFails, "npc 活动数", baseNpc, nowNpc);
+                DiffInt(worldFails, "dust 活动数", baseDust, nowDust);
+                DiffInt(worldFails, "gore 活动数", baseGore, nowGore);
+                if (baseHashPlayer != nowHashPlayer)
+                    worldFails.Add("玩家周围 tile 哈希 0x" + baseHashPlayer.ToString("X16", CultureInfo.InvariantCulture)
+                        + "→0x" + nowHashPlayer.ToString("X16", CultureInfo.InvariantCulture));
+                if (baseHashShadow != nowHashShadow)
+                    worldFails.Add("影子周围 tile 哈希 0x" + baseHashShadow.ToString("X16", CultureInfo.InvariantCulture)
+                        + "→0x" + nowHashShadow.ToString("X16", CultureInfo.InvariantCulture));
+                if (!randSnapOk) worldFails.Add("Main.rand 快照失败，无法还原/校验");
+                else if (!randRestored) worldFails.Add("Main.rand 状态未还原");
+                if (nowHp != baseHp)
+                {
+                    worldFails.Add("玩家 HP " + baseHp + "→" + nowHp);
+                    try { pl.statLife = baseHp; } catch { }
+                }
+
+                Bootstrap.Log(Tag + string.Format(
+                    "A: 世界零副作用 projectile {0}→{1} | npc {2}→{3} | dust {4}→{5} | gore {6}→{7}"
+                    + " | HP {8}→{9} | tile哈希 玩家{10}/影子{11} | rand {12}",
+                    baseProj, nowProj, baseNpc, nowNpc, baseDust, nowDust, baseGore, nowGore,
+                    baseHp, nowHp,
+                    baseHashPlayer == nowHashPlayer ? "一致" : "不一致",
+                    baseHashShadow == nowHashShadow ? "一致" : "不一致",
+                    randSnapOk ? (randRestored ? "已还原" : "未还原") : "快照失败"));
+                failsA.AddRange(worldFails);
+
+                LogVerdict("A", failsA, string.Format(
+                    "夜间攻击分支生效；run#1 {0}/{1} tick 真实 AI；dayTime/time/rand/槽位全部还原；世界零副作用",
+                    runA == null ? 0 : runA.Ticks, SimTicks));
+                bool passA = failsA.Count == 0;
+
+                // ======================= 检验 B：确定性 =======================
+                List<string> failsB = new List<string>();
+                Bootstrap.Log(Tag + "--- 检验 B：确定性（同一 rand 快照连跑两遍，逐 tick 逐比特比较）---");
+
+                int sameTicksAB = 0;
+                string diffAB = null;
+                bool randEndABSame = false;
+                string diffAC = null;
+                int sameTicksAC = 0;
+                bool randStartDiffer = false, randEndDiffer = false, randConsumedA = false;
+
+                if (runA == null || runB == null)
+                {
+                    failsB.Add("两遍模拟没跑成");
+                    Bootstrap.Log(Tag + "B: 未执行（" + (simError != null ? simError : (skipWhy != null ? skipWhy : "模拟未跑")) + "）");
+                }
+                else
+                {
+                    diffAB = CompareTrace(runA, runB, out sameTicksAB);
+                    randEndABSame = runA.HaveRandEnd && runB.HaveRandEnd
+                        && runA.RandInextEnd == runB.RandInextEnd
+                        && SeedEqual(runA.RandSeedEnd, runB.RandSeedEnd);
+                    randConsumedA = RandStateChanged(runA.RandInextStart, runA.RandSeedStart,
+                        runA.RandInextEnd, runA.RandSeedEnd);
+
+                    Bootstrap.Log(Tag + "B: run#1 起 " + RandTag(runA.RandInextStart, runA.RandSeedStart)
+                        + " → 末 " + RandTag(runA.RandInextEnd, runA.RandSeedEnd));
+                    Bootstrap.Log(Tag + "B: run#2 起 " + RandTag(runB.RandInextStart, runB.RandSeedStart)
+                        + " → 末 " + RandTag(runB.RandInextEnd, runB.RandSeedEnd));
+                    Bootstrap.Log(Tag + string.Format(
+                        "B: 逐 tick 比较 {0}/{1} tick：pos={2} vel={3} ai={4} rotation={5}",
+                        sameTicksAB, runA.Ticks,
+                        diffAB == null ? "逐比特相等" : "不同",
+                        diffAB == null ? "逐比特相等" : "不同",
+                        diffAB == null ? "逐比特相等" : "不同",
+                        diffAB == null ? "逐比特相等" : "不同"));
+                    Bootstrap.Log(Tag + "B: 两遍的 rand 起始快照相同、末态相同="
+                        + (randEndABSame ? "是（随机数消耗一致）" : "否"));
+                    if (diffAB != null)
+                    {
+                        failsB.Add("两遍轨迹不一致（第一个分歧: " + diffAB + "）");
+                        Bootstrap.Log(Tag + "B: 分歧 → " + diffAB);
+                    }
+                    if (!randConsumedA)
+                    {
+                        failsB.Add("AI 没有消耗 Main.rand（末态 == 起始），随机流未被真正读取");
+                        Bootstrap.Log(Tag + "B: AI 未消耗 Main.rand（末态 == 起始）");
+                    }
+                    if (runA.HaveRandEnd && runB.HaveRandEnd && !randEndABSame)
+                        failsB.Add("两遍的 rand 末态不同（随机消耗次数不一致）");
+
+                    if (runC == null)
+                    {
+                        Bootstrap.Log(Tag + "B: 第三遍（另一份 rand 快照）未跑成: "
+                            + (rand2Ok ? "模拟异常" : "拍不到第二份快照"));
+                        failsB.Add("第三遍（另一份 rand 快照）没跑成");
+                    }
+                    else
+                    {
+                        diffAC = CompareTrace(runA, runC, out sameTicksAC);
+                        randStartDiffer = !(runA.RandInextStart == runC.RandInextStart
+                            && SeedEqual(runA.RandSeedStart, runC.RandSeedStart));
+                        randEndDiffer = !(runA.HaveRandEnd && runC.HaveRandEnd
+                            && runA.RandInextEnd == runC.RandInextEnd
+                            && SeedEqual(runA.RandSeedEnd, runC.RandSeedEnd));
+                        Bootstrap.Log(Tag + "B: run#3 起 " + RandTag(runC.RandInextStart, runC.RandSeedStart)
+                            + "（S1 前进 " + RandDriftDraws + " 次，与 run#1 "
+                            + (randStartDiffer ? "不同" : "相同") + "）→ 末 "
+                            + RandTag(runC.RandInextEnd, runC.RandSeedEnd));
+                        Bootstrap.Log(Tag + "B: run#3 轨迹与 run#1 "
+                            + (diffAC == null ? "逐比特相同" : "不同（从 " + diffAC + " 起）")
+                            + "；rand 末态与 run#1 " + (randEndDiffer ? "不同" : "相同"));
+
+                        if (!randStartDiffer)
+                            failsB.Add("第二份 rand 快照与第一份相同（扰动没生效）");
+                        if (!randEndDiffer)
+                            failsB.Add("换 rand 快照后随机数末态没变（随机流可能被固定）");
+                        if (diffAC == null)
+                        {
+                            // 如实记录：EoC 攻击分支（ai[0]==0）里 rand 只用在 1/5 概率的 dust 上，
+                            // dust 被钩子拦掉，所以轨迹本来就与 rand 无关。这不是失败。
+                            Bootstrap.Log(Tag + "B: 说明 轨迹对 rand 不敏感——EoC 阶段1（ai[0]==0）只用 rand 决定"
+                                + " 1/5 概率的 dust，且 dust 被钩子拦掉；随机性体现在『被读取/被回放』上");
+                        }
+                    }
+                }
+
+                LogVerdict("B", failsB, diffAB == null && runA != null && runB != null
+                    ? string.Format("{0} tick pos/vel/ai/rotation 逐比特一致；两遍 rand 末态一致；"
+                        + "另一份 rand 快照使末态变化（随机流是活的，按快照回放）", sameTicksAB)
+                    : "见上");
+                bool passB = failsB.Count == 0;
+
+                // ======================= 检验 C：合理性 =======================
+                List<string> failsC = new List<string>();
+                Bootstrap.Log(Tag + "--- 检验 C：合理性（代替实战对比）---");
+
+                if (runA == null || runA.Ticks <= 0)
+                {
+                    failsC.Add("没有可用轨迹");
+                    Bootstrap.Log(Tag + "C: 未执行（没有可用轨迹）");
+                }
+                else
+                {
+                    // C-1 是否朝玩家靠近
+                    float avgDot = runA.DotSamples > 0 ? runA.DotSum / runA.DotSamples : 0f;
+                    bool closer = runA.FinalDist < runA.InitialDist - 1f;
+                    bool dotOk = runA.DotSamples > 0 && avgDot > 0f;
+                    Bootstrap.Log(Tag + string.Format(
+                        "C: 靠近玩家 初始距离={0:F1} 格 → 最终={1:F1} 格（Δ={2:F1} 格）；"
+                        + "速度·指向玩家 平均点积={3:F2}（样本 {4}）→ {5}",
+                        runA.InitialDist / 16f, runA.FinalDist / 16f,
+                        (runA.FinalDist - runA.InitialDist) / 16f, avgDot, runA.DotSamples,
+                        closer || dotOk ? "朝玩家靠近" : "没有靠近"));
+                    if (!closer && !dotOk) failsC.Add(string.Format(
+                        "没有朝玩家靠近（距离 {0:F1}→{1:F1} 格，平均点积 {2:F2}）",
+                        runA.InitialDist / 16f, runA.FinalDist / 16f, avgDot));
+
+                    // C-2 最大速度
+                    bool speedOk = runA.MaxSpeed > 1f && runA.MaxSpeed < 60f;
+                    Bootstrap.Log(Tag + string.Format(
+                        "C: 最大速度={0:F2} px/tick（第 {1} tick）；参考 EoC 冲刺 8~20，可疑区间 <1 或 >60 → {2}",
+                        runA.MaxSpeed, runA.MaxSpeedTick,
+                        speedOk ? "合理" : "可疑"));
+                    if (!speedOk) failsC.Add(string.Format(
+                        "最大速度 {0:F2} px/tick 落在可疑区间（<1 或 >60）", runA.MaxSpeed));
+
+                    // C-3 ai[] 是否变化
+                    bool aiChanged = AiChanged(runA);
+                    Bootstrap.Log(Tag + string.Format(
+                        "C: ai[] 变化 ai[0] {0:F2}→{1:F2} | ai[1] {2:F2}→{3:F2} | ai[2] {4:F2}→{5:F2}"
+                        + " | ai[3] {6:F2}→{7:F2} → {8}",
+                        runA.AiInitial0, runA.Ai0[runA.Ticks - 1],
+                        runA.AiInitial1, runA.Ai1[runA.Ticks - 1],
+                        runA.AiInitial2, runA.Ai2[runA.Ticks - 1],
+                        runA.AiInitial3, runA.Ai3[runA.Ticks - 1],
+                        aiChanged ? "已不再全 0（攻击分支生效）" : "仍然全 0（说明还在离场分支）"));
+                    if (!aiChanged) failsC.Add("ai[] 全程等于初始值（仍是离场分支，轨迹无意义）");
+
+                    // C-4 瞬移
+                    Bootstrap.Log(Tag + string.Format(
+                        "C: 瞬移检查 AI 直接改 position 且单 tick >64px 的次数={0}（速度阈值 8）{1}",
+                        runA.TeleportTicks,
+                        runA.TeleportTicks == 0 ? "→ 无瞬移"
+                        : "→ 最后出现在第 " + runA.LastTeleportTick + " tick"));
+                    if (runA.TeleportTicks > 0)
+                        failsC.Add("出现 " + runA.TeleportTicks + " 次瞬移（AI 直接挪动 position）");
+
+                    // 轨迹统计（总位移/总 tick）
+                    Bootstrap.Log(Tag + string.Format(
+                        "C: 轨迹统计 tick={0}/{1} 起点=({2:F1},{3:F1}) 终点=({4:F1},{5:F1})"
+                        + " 总位移={6:F1} 格",
+                        runA.Ticks, SimTicks, runA.Start.X, runA.Start.Y, runA.End.X, runA.End.Y,
+                        (runA.End - runA.Start).Length() / 16f));
+                }
+
+                LogVerdict("C", failsC, runA == null ? "见上" : string.Format(
+                    "朝玩家靠近、最大速度 {0:F2}、ai[] 有变化、无瞬移", runA.MaxSpeed));
+                bool passC = failsC.Count == 0;
+
+                // ======================= 总结 =======================
+                List<string> allFails = new List<string>();
+                allFails.AddRange(failsA);
+                allFails.AddRange(failsB);
+                allFails.AddRange(failsC);
+
+                if (allFails.Count == 0)
+                {
+                    Bootstrap.Log(Tag + string.Format(
+                        "结论: PASS（A 夜间 60 tick 真实 AI + B 逐 tick 逐比特一致 + C 合理；"
+                        + "世界零副作用；耗时 {0} ms）",
+                        (int)(DateTime.UtcNow - t0).TotalMilliseconds));
+                }
+                else
+                {
+                    Bootstrap.Log(Tag + string.Format(
+                        "结论: FAIL（失败项: {0}；耗时 {1} ms）",
+                        Join(allFails, "；"), (int)(DateTime.UtcNow - t0).TotalMilliseconds));
+                }
+
+                if (!passA || !passB || !passC)
+                {
+                    Bootstrap.Log(Tag + string.Format("分项: A={0} B={1} C={2}",
+                        passA ? "PASS" : "FAIL", passB ? "PASS" : "FAIL", passC ? "PASS" : "FAIL"));
                 }
             }
             catch (Exception e)
@@ -496,6 +762,169 @@ namespace ProjectionMod
                 Simulating = false;
                 _busy = false;
             }
+        }
+
+        // ============================ 一遍模拟 ============================
+
+        /// <summary>
+        /// 造影子 + 跑 SimTicks 个 tick 的真实 NPC.AI()，记录全部轨迹。
+        /// 调用方负责夜间改写和最终还原；这里只管一遍模拟。
+        /// 每遍开头都先把 Main.rand 注入给定快照，保证两遍的起点完全一致。
+        /// </summary>
+        private static SimRun RunSim(string name, int slot, Player pl, Vector2 startPos,
+            uint randInext, int[] randSeed)
+        {
+            SimRun r = new SimRun();
+            r.Name = name;
+            r.RandInextStart = randInext;
+            r.RandSeedStart = randSeed == null ? null : (int[])randSeed.Clone();
+
+            int hProj = _hitProj, hNpc = _hitNpc, hDust = _hitDust, hGore = _hitGore;
+            int hSound = _hitSound, hText = _hitText, hShake = _hitShake;
+
+            NPC shadow = null;
+            try
+            {
+                // 划痕槽位换成全新对象：上一遍 AI 写进去的东西不会带进这一遍
+                ResetScratchContents();
+
+                // ① 先注入快照，让 SetDefaults 看到与前一遍完全相同的随机状态
+                RestoreRand(randInext, randSeed);
+
+                shadow = new NPC();
+                shadow.SetDefaults(ShadowType, default(NPCSpawnParams));
+                shadow.active = true;
+                shadow.whoAmI = slot;
+                shadow.position = startPos;
+                shadow.oldPosition = startPos;
+                shadow.velocity = Vector2.Zero;
+                shadow.target = Main.myPlayer;
+                shadow.rotation = 0f;
+                shadow.netUpdate = false;
+                Main.npc[slot] = shadow;
+
+                r.AiInitial0 = shadow.ai[0];
+                r.AiInitial1 = shadow.ai[1];
+                r.AiInitial2 = shadow.ai[2];
+                r.AiInitial3 = shadow.ai[3];
+                r.Start = shadow.position;
+                r.InitialDist = Vector2.Distance(shadow.Center, pl.Center);
+
+                // ② SetDefaults 可能消耗了随机数 → 再注入一次，tick 0 的 rand 状态才和上一遍完全一样
+                RestoreRand(randInext, randSeed);
+
+                Simulating = true;
+                try
+                {
+                    for (int t = 0; t < SimTicks; t++)
+                    {
+                        // target 钉回本机玩家（AI 内部确实会 TargetClosest/ClearTarget，这里统计改写次数）
+                        if (shadow.target != Main.myPlayer)
+                        {
+                            shadow.target = Main.myPlayer;
+                            r.TargetRewrites++;
+                        }
+
+                        Vector2 posBefore = shadow.position;
+                        try
+                        {
+                            shadow.AI();
+                        }
+                        catch (Exception ex)
+                        {
+                            r.Error = "第 " + t + " tick 的 AI() 抛异常: "
+                                + ex.GetType().Name + ": " + ex.Message;
+                            break;
+                        }
+
+                        r.Ticks++;
+                        r.Pos[t] = posBefore;
+                        r.Vel[t] = shadow.velocity;
+                        r.Ai0[t] = shadow.ai[0];
+                        r.Ai1[t] = shadow.ai[1];
+                        r.Ai2[t] = shadow.ai[2];
+                        r.Ai3[t] = shadow.ai[3];
+                        r.Rot[t] = shadow.rotation;
+
+                        Vector2 v = shadow.velocity;
+                        float sp = v.Length();
+                        if (sp > r.MaxSpeed)
+                        {
+                            r.MaxSpeed = sp;
+                            r.MaxSpeedTick = t;
+                        }
+                        if (float.IsNaN(shadow.position.X) || float.IsNaN(shadow.position.Y)
+                            || float.IsInfinity(shadow.position.X) || float.IsInfinity(shadow.position.Y)
+                            || float.IsNaN(v.X) || float.IsNaN(v.Y))
+                            r.NanTicks++;
+
+                        Vector2 center = shadow.Center;
+                        float d = Vector2.Distance(center, pl.Center);
+                        r.Dist[t] = d;
+                        if (d > 1f)
+                        {
+                            Vector2 toPlayer = pl.Center - center;
+                            toPlayer.Normalize();
+                            r.DotSum += Vector2.Dot(v, toPlayer);
+                            r.DotSamples++;
+                        }
+
+                        // 瞬移：AI 自己直接挪了 position（>64px）而速度又不大
+                        float aiMove = Vector2.Distance(shadow.position, posBefore);
+                        if (aiMove > 64f && sp < 8f)
+                        {
+                            r.TeleportTicks++;
+                            r.LastTeleportTick = t;
+                        }
+
+                        if (!shadow.active)
+                        {
+                            r.WentInactive = true;
+                            r.InactiveTick = t;
+                            break;
+                        }
+
+                        shadow.oldPosition = posBefore;
+                        shadow.position = posBefore + v;
+                    }
+                }
+                finally
+                {
+                    Simulating = false;   // ★ 先落旗，后面的收尾不受任何钩子影响
+                }
+            }
+            catch (Exception ex)
+            {
+                Simulating = false;
+                r.Error = "模拟准备/执行异常: " + ex.GetType().Name + ": " + ex.Message;
+            }
+
+            try
+            {
+                r.End = shadow != null ? shadow.position : startPos;
+                r.FinalDist = shadow != null ? Vector2.Distance(shadow.Center, pl.Center) : r.InitialDist;
+                uint eInext;
+                int[] eSeed;
+                if (SnapshotRand(out eInext, out eSeed))
+                {
+                    r.RandInextEnd = eInext;
+                    r.RandSeedEnd = eSeed;
+                    r.HaveRandEnd = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (r.Error == null) r.Error = "记录结果异常: " + ex.Message;
+            }
+
+            r.HitsProj = _hitProj - hProj;
+            r.HitsNpc = _hitNpc - hNpc;
+            r.HitsDust = _hitDust - hDust;
+            r.HitsGore = _hitGore - hGore;
+            r.HitsSound = _hitSound - hSound;
+            r.HitsText = _hitText - hText;
+            r.HitsShake = _hitShake - hShake;
+            return r;
         }
 
         // ============================ 前置 / 工具 ============================
@@ -541,13 +970,20 @@ namespace ProjectionMod
             return -1;
         }
 
-        /// <summary>选影子位置：优先离玩家 3000 格，世界不够宽就钳到边界（日志会写实际距离）。</summary>
+        private static Vector2 ShadowCenter(Vector2 pos, int width, int height)
+        {
+            return new Vector2(pos.X + width * 0.5f, pos.Y + height * 0.5f);
+        }
+
+        /// <summary>选影子位置：玩家同一行水平偏移 ShadowTiles 格，世界不够宽就钳到边界（日志会写实际距离）。</summary>
         private static Vector2 PickShadowPosition(Player pl, NPC shadow, int ptileX, int ptileY)
         {
             int dir = ptileX < Main.maxTilesX / 2 ? 1 : -1;
-            int tx = ptileX + dir * 3000;
-            if (tx < 80) tx = 80;
-            if (tx > Main.maxTilesX - 80) tx = Main.maxTilesX - 80;
+            int tx = ptileX + dir * ShadowTiles;
+            int margin = 20;
+            if (tx < margin) tx = margin;
+            if (tx > Main.maxTilesX - margin) tx = Main.maxTilesX - margin;
+
             int ty = ptileY;
             if (ty < 80) ty = 80;
             if (ty > Main.maxTilesY - 80) ty = Main.maxTilesY - 80;
@@ -556,6 +992,128 @@ namespace ProjectionMod
             float cx = tx * 16f + 8f;
             float cy = ty * 16f + 8f;
             return new Vector2(cx - shadow.width * 0.5f, cy - shadow.height * 0.5f);
+        }
+
+        // ---------------------------- 日志 ----------------------------
+
+        private static void LogTrace(SimRun r)
+        {
+            if (r == null || r.Ticks <= 0) return;
+            try
+            {
+                for (int t = 0; t < r.Ticks; t++)
+                {
+                    bool show = (t == 0) || (t == r.Ticks - 1) || (t % TraceEvery == 0);
+                    if (!show) continue;
+                    Bootstrap.Log(Tag + string.Format(
+                        "A: 轨迹 t{0}: pos=({1:F1},{2:F1}) vel=({3:F2},{4:F2}) ai=[{5:F2},{6:F2},{7:F2},{8:F2}] 距玩家={9:F1}格",
+                        t, r.Pos[t].X, r.Pos[t].Y, r.Vel[t].X, r.Vel[t].Y,
+                        r.Ai0[t], r.Ai1[t], r.Ai2[t], r.Ai3[t], r.Dist[t] / 16f));
+                }
+            }
+            catch (Exception e)
+            {
+                Bootstrap.Log(Tag + "A: 轨迹输出异常: " + e.Message);
+            }
+        }
+
+        private static void LogVerdict(string section, List<string> fails, string passNote)
+        {
+            if (fails.Count == 0)
+                Bootstrap.Log(Tag + section + ": PASS（" + passNote + "）");
+            else
+                Bootstrap.Log(Tag + section + ": FAIL（" + Join(fails, "；") + "）");
+        }
+
+        private static string Join(List<string> items, string sep)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (i > 0) sb.Append(sep);
+                sb.Append(items[i]);
+            }
+            return sb.ToString();
+        }
+
+        // ---------------------------- 逐比特比较 ----------------------------
+
+        private static int Bits(float f)
+        {
+            return BitConverter.ToInt32(BitConverter.GetBytes(f), 0);
+        }
+
+        private static bool SameBits(float a, float b)
+        {
+            return Bits(a) == Bits(b);
+        }
+
+        private static bool SameVec(Vector2 a, Vector2 b)
+        {
+            return SameBits(a.X, b.X) && SameBits(a.Y, b.Y);
+        }
+
+        private static string FmtVec(Vector2 v)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "({0:F3},{1:F3})", v.X, v.Y);
+        }
+
+        /// <summary>逐 tick 逐比特比较两遍轨迹；返回 null = 完全一致，否则返回第一个分歧点。</summary>
+        private static string CompareTrace(SimRun a, SimRun b, out int sameTicks)
+        {
+            sameTicks = 0;
+            if (a == null || b == null) return "有一遍没跑成";
+            if (a.Ticks != b.Ticks) return "tick 数不同（" + a.Ticks + " vs " + b.Ticks + "）";
+            for (int t = 0; t < a.Ticks; t++)
+            {
+                if (!SameVec(a.Pos[t], b.Pos[t]))
+                    return "第 " + t + " tick pos " + FmtVec(a.Pos[t]) + " vs " + FmtVec(b.Pos[t]);
+                if (!SameVec(a.Vel[t], b.Vel[t]))
+                    return "第 " + t + " tick vel " + FmtVec(a.Vel[t]) + " vs " + FmtVec(b.Vel[t]);
+                if (!SameBits(a.Ai0[t], b.Ai0[t]))
+                    return "第 " + t + " tick ai[0] " + a.Ai0[t].ToString("F4", CultureInfo.InvariantCulture)
+                        + " vs " + b.Ai0[t].ToString("F4", CultureInfo.InvariantCulture);
+                if (!SameBits(a.Ai1[t], b.Ai1[t]))
+                    return "第 " + t + " tick ai[1] " + a.Ai1[t].ToString("F4", CultureInfo.InvariantCulture)
+                        + " vs " + b.Ai1[t].ToString("F4", CultureInfo.InvariantCulture);
+                if (!SameBits(a.Ai2[t], b.Ai2[t]))
+                    return "第 " + t + " tick ai[2] " + a.Ai2[t].ToString("F4", CultureInfo.InvariantCulture)
+                        + " vs " + b.Ai2[t].ToString("F4", CultureInfo.InvariantCulture);
+                if (!SameBits(a.Ai3[t], b.Ai3[t]))
+                    return "第 " + t + " tick ai[3] " + a.Ai3[t].ToString("F4", CultureInfo.InvariantCulture)
+                        + " vs " + b.Ai3[t].ToString("F4", CultureInfo.InvariantCulture);
+                if (!SameBits(a.Rot[t], b.Rot[t]))
+                    return "第 " + t + " tick rotation " + a.Rot[t].ToString("F4", CultureInfo.InvariantCulture)
+                        + " vs " + b.Rot[t].ToString("F4", CultureInfo.InvariantCulture);
+                sameTicks++;
+            }
+            return null;
+        }
+
+        private static bool AiChanged(SimRun r)
+        {
+            if (r == null || r.Ticks <= 0) return false;
+            for (int t = 0; t < r.Ticks; t++)
+            {
+                if (!SameBits(r.Ai0[t], r.AiInitial0)) return true;
+                if (!SameBits(r.Ai1[t], r.AiInitial1)) return true;
+                if (!SameBits(r.Ai2[t], r.AiInitial2)) return true;
+                if (!SameBits(r.Ai3[t], r.AiInitial3)) return true;
+            }
+            return false;
+        }
+
+        private static bool RandStateChanged(uint i0, int[] s0, uint i1, int[] s1)
+        {
+            if (i0 != i1) return true;
+            return !SeedEqual(s0, s1);
+        }
+
+        private static string RandTag(uint inext, int[] seed)
+        {
+            if (seed == null) return "inext=" + inext + " seed=null";
+            return string.Format(CultureInfo.InvariantCulture, "inext={0} seedHash=0x{1}",
+                inext, SeedHash(seed).ToString("X16", CultureInfo.InvariantCulture));
         }
 
         // ---------------------------- 计数 ----------------------------
@@ -818,7 +1376,7 @@ namespace ProjectionMod
         {
             try
             {
-                if (_fInext == null || _fSeed == null || Main.rand == null) return false;
+                if (_fInext == null || _fSeed == null || Main.rand == null || seed == null) return false;
                 _fInext.SetValue(Main.rand, inext);
                 _fSeed.SetValue(Main.rand, (int[])seed.Clone());
                 return true;
@@ -893,6 +1451,30 @@ namespace ProjectionMod
             {
                 err = e.Message;
                 return false;
+            }
+        }
+
+        /// <summary>每一遍模拟前把划痕槽换成全新对象（保留原始槽对象给 RestoreScratch 用）。</summary>
+        private static void ResetScratchContents()
+        {
+            try
+            {
+                if (_scratchNpc >= 0) Main.npc[_scratchNpc] = new NPC();
+                if (_scratchProj >= 0) Main.projectile[_scratchProj] = new Projectile();
+                if (_scratchDust >= 0)
+                {
+                    _scratchDustObj = new Dust();
+                    Main.dust[_scratchDust] = _scratchDustObj;
+                }
+                if (_scratchGore >= 0)
+                {
+                    _scratchGoreObj = new Gore();
+                    Main.gore[_scratchGore] = _scratchGoreObj;
+                }
+            }
+            catch (Exception e)
+            {
+                Bootstrap.Log(Tag + "划痕槽位重置异常: " + e.Message);
             }
         }
 
