@@ -108,6 +108,9 @@ namespace ProjectionMod
                 }
 
                 _patched = true;
+                // 影子 AI 沙盒（独立 spike，默认关闭）：只有 ProjectionMod.json 里
+                // enablePathSpike == true 时才挂钩子/热键；默认状态这行等于空操作。
+                PathSpike.Init();
                 Bootstrap.Log("绘制钩子已懒加载（DrawInterface prefix+postfix）");
                 Compat.SelfCheck();   // 依赖成员自检，游戏更新后能从日志定位缺失项
             }

@@ -34,6 +34,10 @@ namespace ProjectionMod
             _ctrl = _ks.IsKeyDown(Keys.LeftControl) || _ks.IsKeyDown(Keys.RightControl);
             if (Main.gameMenu) return;
 
+            // PathSpike（默认关闭）：Ctrl+Shift+F9 只触发一次影子 AI 沙盒实验。
+            // 未启用时这里第一行就返回，等价于没有这行。
+            PathSpike.HotkeyTick();
+
             Edge(Keys.NumPad0, ref _p0, ToggleProjection);
             Edge(Keys.NumPad1, ref _p1, ToggleAutoFetch);
             Edge(Keys.NumPad2, ref _p2, ToggleHud);
